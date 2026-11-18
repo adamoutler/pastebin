@@ -247,4 +247,11 @@ assert(fullRenderedText.indexOf('![my-alt](https://evil.example/track.png)') !==
 assert(fullRenderedText.indexOf('![ssrf](http://127.0.0.1:7777/raw/about)') !== -1, 'SSRF image syntax must be preserved literally as plain text');
 assert(fullRenderedText.indexOf('<script>window.__xss = 1;</script>') !== -1, 'Raw <script> tag must be rendered as literal textContent');
 
+console.log('4. Testing Dockerfile & CI workflow Node2Shell (CVE-2026-111497) mitigation...');
+var dockerfileSource = fs.readFileSync('./Dockerfile', 'utf8');
+assert(/^FROM\s+node:22-bookworm-slim/m.test(dockerfileSource), 'Dockerfile must use node:22-bookworm-slim to mitigate CVE-2026-111497 (Node2Shell)');
+assert(!/node:20/i.test(dockerfileSource), 'Dockerfile must not use EOL unpatched Node 20');
+var workflowSource = fs.readFileSync('./.github/workflows/build-and-publish.yml', 'utf8');
+assert(/node-version:\s*['"]?22['"]?/i.test(workflowSource), 'CI workflow must use Node 22');
+
 console.log('All Markdown heuristic, DOM rendering, and Zero-Execution security tests PASSED!');
