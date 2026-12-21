@@ -1,4 +1,15 @@
 ///// represents the paste application
+var isValidDocKey = function(key) {
+  return typeof key === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(key);
+};
+
+var buildRawUrl = function(key) {
+  if (!isValidDocKey(key)) {
+    return null;
+  }
+  return '/raw/' + encodeURIComponent(key);
+};
+
 var haste = function() {
   this.appName = "AdamOutler's Pastebin";
   this.twitter = true;
@@ -6,6 +17,7 @@ var haste = function() {
   this.$box = $('#code');
   this.$code = $('#code code');
   this.$markdown = $('#markdown');
+  this.$mdRawBtn = $('#md-raw-btn');
   this.$writeBar = $('#write-bar');
   this.$btnWriteEdit = $('#btn-write-edit');
   this.$btnWritePreview = $('#btn-write-preview');
@@ -51,11 +63,26 @@ haste.prototype.configureKey = function(enable) {
   });
 };
 
+// Update visibility and safe href of the top-right RAW button
+haste.prototype.updateRawButton = function() {
+  var rawUrl = (this.mode === 'reading' && this.subMode === 'markdown' && this.doc && this.doc.locked)
+    ? buildRawUrl(this.doc.key)
+    : null;
+  if (rawUrl) {
+    this.$mdRawBtn.attr('href', rawUrl).show();
+    this.$markdown.addClass('has-raw-btn');
+  } else {
+    this.$mdRawBtn.hide().attr('href', '#');
+    this.$markdown.removeClass('has-raw-btn');
+  }
+};
+
 // Switch between 'write' and 'preview' inside Writing Mode
 haste.prototype.setWriteSubMode = function(subMode) {
   this.mode = 'writing';
   this.subMode = subMode;
   this.$writeBar.show();
+  this.updateRawButton();
 
   if (subMode === 'preview') {
     this.$btnWriteEdit.removeClass('active');
@@ -84,6 +111,7 @@ haste.prototype.setReadSubMode = function(subMode) {
   this.subMode = subMode;
   this.$writeBar.hide();
   this.$textarea.hide();
+  this.updateRawButton();
 
   if (subMode === 'markdown') {
     $('#tools .function.markdown').addClass('active-view');
@@ -161,6 +189,13 @@ haste.prototype.configureWriteBar = function() {
       _this.setWriteSubMode('preview');
     }
   });
+
+  this.$mdRawBtn.click(function(evt) {
+    var rawUrl = (_this.doc && _this.doc.locked) ? buildRawUrl(_this.doc.key) : null;
+    if (!rawUrl) {
+      evt.preventDefault();
+    }
+  });
 };
 
 // Remove the current document (if there is one) and set up for a new one
@@ -179,6 +214,10 @@ haste.prototype.newDocument = function(hideHistory) {
 
 // Load a document and show it
 haste.prototype.loadDocument = function(key) {
+  if (!isValidDocKey(key)) {
+    this.newDocument();
+    return;
+  }
   // Ask for what we want
   var _this = this;
   _this.doc = new haste_document();
@@ -250,7 +289,10 @@ haste.prototype.configureButtons = function() {
         return evt.ctrlKey && evt.shiftKey && evt.keyCode === 82;
       },
       action: function() {
-        window.location.href = '/raw/' + _this.doc.key;
+        var rawUrl = (_this.doc && _this.doc.locked) ? buildRawUrl(_this.doc.key) : null;
+        if (rawUrl) {
+          window.location.href = rawUrl;
+        }
       }
     },
     {
@@ -320,8 +362,12 @@ haste_document.prototype.htmlEscape = function(s) {
 
 // Get this document from the server and lock it here
 haste_document.prototype.load = function(key, callback, lang) {
+  if (!isValidDocKey(key)) {
+    callback(false);
+    return;
+  }
   var _this = this;
-  $.ajax('/documents/' + key, {
+  $.ajax('/documents/' + encodeURIComponent(key), {
     type: 'get',
     dataType: 'json',
     success: function(res) {

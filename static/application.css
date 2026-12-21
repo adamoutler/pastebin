@@ -219,6 +219,72 @@ pre .line::before{
 	color:#0f0
 }
 
+/* Prominent top-right RAW button in Markdown Reading Mode */
+#md-raw-btn.md-raw-btn{
+	position:fixed;
+	top:1em;
+	right:1em;
+	z-index:18;
+	background:#0a180a;
+	border:2px solid #006600;
+	border-radius:3px;
+	color:#b8c8c8;
+	font-family:monospace;
+	font-size:15px;
+	font-weight:700;
+	letter-spacing:0.1em;
+	line-height:1.2;
+	padding:9px 18px;
+	text-decoration:none;
+	box-shadow:0 2px 10px rgba(0,0,0,0.85);
+	cursor:pointer
+}
+
+#md-raw-btn.md-raw-btn:hover,
+#md-raw-btn.md-raw-btn:focus{
+	background:#004400;
+	border-color:#0f0;
+	color:#0f0;
+	outline:#0f0 dotted 1px;
+	outline-offset:2px
+}
+
+/* Reserve top-right clearance so fixed RAW button never overlaps front matter or first heading */
+#markdown.has-raw-btn > :first-child{
+	padding-right:7.5em
+}
+
+#markdown.has-raw-btn > .md-frontmatter:first-child{
+	margin-right:7.5em;
+	padding-right:0.75em
+}
+
+@media (max-width:600px){
+	#md-raw-btn.md-raw-btn{
+		top:0.75em;
+		right:0.75em;
+		font-size:13px;
+		padding:7px 14px
+	}
+	#markdown.markdown-body.has-raw-btn{
+		padding-top:3.1em
+	}
+	#markdown.markdown-body.has-raw-btn > :first-child{
+		padding-right:0
+	}
+	#markdown.markdown-body.has-raw-btn > .md-frontmatter:first-child{
+		margin-right:0
+	}
+}
+
+@media print{
+	#md-raw-btn,
+	#tools,
+	#write-bar{
+		display:none!important
+	}
+}
+
 /* Pastebin Markdown View: Dark mode, gray text, zero colorful highlights */
 #markdown.markdown-body{
 	color:#839496;
@@ -398,4 +464,36 @@ pre .line::before{
 #markdown del{
 	color:#586e75;
 	text-decoration:line-through
+}
+
+/* Structured YAML / TOML Front Matter Metadata Card */
+#markdown .md-frontmatter{
+	background:#080808;
+	border:1px solid #1f1f1f;
+	border-left:2px solid #004400;
+	margin:0 0 1em;
+	padding:0.45em 0.75em
+}
+
+#markdown table.md-fm-table{
+	border-collapse:collapse;
+	font-size:0.9em;
+	width:100%
+}
+
+#markdown th.md-fm-key{
+	color:#586e75;
+	font-weight:700;
+	padding:0.15em 1.2em 0.15em 0;
+	text-align:left;
+	vertical-align:top;
+	white-space:nowrap;
+	width:1%
+}
+
+#markdown td.md-fm-val{
+	color:#93a1a1;
+	padding:0.15em 0;
+	word-break:break-word;
+	white-space:pre-wrap
 }

@@ -17,7 +17,9 @@ docker run --name pastebin \
 ## Features
 * **Plain Text & Code Pastes:** Fast dark-mode viewer with line numbers, raw paste endpoint (`/raw/:id`), and one-key duplication (`Ctrl + D`).
 * **Automatic Client-Side Markdown Detection & Rendering:**
-  * Automatically detects Markdown documents (headings, fenced code blocks, GFM tables, bulleted/numbered/task lists, blockquotes) without false positives on source code, scripts, JSON, YAML, or diffs.
+  * Automatically detects Markdown documents (YAML/TOML front matter, headings, fenced code blocks, GFM tables, bulleted/numbered/task lists, blockquotes) without false positives on source code, scripts, JSON, YAML, or diffs.
+  * Parses YAML (`---`) and TOML (`+++`) front matter into a clean dark-mode metadata table and extracts `title` / `description` for Open Graph social previews.
+  * Prominent top-right `RAW` button in Markdown reading mode for one-click raw access (`/raw/:id`).
   * Normalized pastebin typography in dark mode with gray text (`#839496`) on a black (`#000`) background and subtle charcoal code blocks (`#0c0c0c`).
   * Toggle between rendered Markdown and plain text at any time via the `MD` toolbar button or `Ctrl + Shift + M`.
 * **Writing Mode Live Preview:** Switch between `Write` and `Preview` before saving (`Ctrl + S`).

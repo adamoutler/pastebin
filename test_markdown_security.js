@@ -75,6 +75,31 @@ assert.strictEqual(markdown.detect(yamlConfig).isMarkdown, false, 'YAML config s
 var gitDiff = 'diff --git a/server.js b/server.js\n--- a/server.js\n+++ b/server.js\n@@ -1,4 +1,4 @@\n-var a = 1;\n+var a = 2;\n';
 assert.strictEqual(markdown.detect(gitDiff).isMarkdown, false, 'Git diff should NOT be detected as Markdown');
 
+var multiDocYaml = '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg-a\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: svc-b\n';
+assert.strictEqual(markdown.detect(multiDocYaml).isMarkdown, false, 'Multi-document pure YAML should NOT be detected as Markdown');
+
+var emptyBodyFm = '---\ntitle: Metadata Only\nauthor: Adam\n---\n';
+assert.strictEqual(markdown.detect(emptyBodyFm).isMarkdown, false, 'Closed front matter with empty body should NOT be detected as Markdown');
+
+var yamlFmDoc = [
+  '---',
+  'title: "Hardened Front Matter Guide"',
+  'author: Adam Outler',
+  'date: 2026-12-20',
+  'tags:',
+  '  - security',
+  '  - markdown',
+  '---',
+  '',
+  '# Introduction',
+  '',
+  'Short note with front matter and a single heading.'
+].join('\n');
+assert.strictEqual(markdown.detect(yamlFmDoc).isMarkdown, true, 'Markdown with YAML front matter must be detected as Markdown');
+
+var tomlFmDoc = '\uFEFF+++\r\ntitle = "TOML Post"\r\ntags = ["rust", "security"]\r\n+++\r\n\r\n## Overview\r\n\r\n- **Fast** parser\r\n';
+assert.strictEqual(markdown.detect(tomlFmDoc).isMarkdown, true, 'Markdown with BOM + CRLF TOML front matter must be detected as Markdown');
+
 console.log('3. Testing Token-to-DOM renderer & Zero-Execution security invariants...');
 
 // Minimal spec-compliant Mock DOM to verify exact DOM node construction and attributes
@@ -247,7 +272,110 @@ assert(fullRenderedText.indexOf('![my-alt](https://evil.example/track.png)') !==
 assert(fullRenderedText.indexOf('![ssrf](http://127.0.0.1:7777/raw/about)') !== -1, 'SSRF image syntax must be preserved literally as plain text');
 assert(fullRenderedText.indexOf('<script>window.__xss = 1;</script>') !== -1, 'Raw <script> tag must be rendered as literal textContent');
 
-console.log('4. Testing Dockerfile & CI workflow Node2Shell (CVE-2026-111497) mitigation...');
+console.log('4. Testing YAML/TOML Front Matter DOM rendering, Prototype Pollution, & ReDoS bounds...');
+var hostileFmPayload = [
+  '\uFEFF---',
+  '__proto__: polluted_proto',
+  'constructor: polluted_ctor',
+  'prototype: polluted_prototype',
+  'toString: overridden_tostring',
+  'title: "<script>alert(1)</script>"',
+  'bad_url: "javascript:alert(1)"',
+  'safe_url: "https://hackedyour.info/about"',
+  'summary: |',
+  '  Line one of summary',
+  '  Line two of summary',
+  'tags:',
+  '  - "<svg onload=alert(1)>"',
+  '  - "![img](http://127.0.0.1:7777/raw/about)"',
+  '---',
+  '',
+  '# Actual Document Title',
+  '',
+  '> ---',
+  '> title: spoofed_inside_blockquote',
+  '> ---'
+].join('\r\n');
+
+var fmRoot = global.document.createElement('div');
+domMarkdown.render(hostileFmPayload, fmRoot);
+
+assert.strictEqual(({}).polluted, undefined, 'Object.prototype must not be polluted');
+assert.strictEqual(Object.prototype.polluted, undefined, 'Object.prototype must not be polluted');
+assert.strictEqual(({}).toString, Object.prototype.toString, 'Object.prototype.toString must remain intact');
+
+var fmElements = [];
+function collectFmElements(node) {
+  for (var i = 0; i < node.childNodes.length; i++) {
+    var child = node.childNodes[i];
+    if (child.nodeType === 1) {
+      fmElements.push(child);
+      collectFmElements(child);
+    }
+  }
+}
+collectFmElements(fmRoot);
+
+var fmBoxes = fmElements.filter(function(el) { return el.className === 'md-frontmatter'; });
+assert.strictEqual(fmBoxes.length, 1, 'Expected exactly 1 top-level .md-frontmatter block (none inside blockquote)');
+
+var fmHeadings = fmElements.filter(function(el) { return /^H[1-6]$/.test(el.tagName); });
+assert.strictEqual(fmHeadings.length, 2, 'Expected H1 document title + H2 Setext inside blockquote');
+assert.strictEqual(fmHeadings[0].tagName, 'H1');
+assert.strictEqual(fmHeadings[0].textContent, 'Actual Document Title');
+assert.strictEqual(fmHeadings[1].tagName, 'H2');
+assert.strictEqual(fmHeadings[1].textContent, 'title: spoofed_inside_blockquote');
+
+var fmLinks = [];
+fmElements.forEach(function(el) {
+  assert.strictEqual(forbiddenTags.indexOf(el.tagName), -1, 'Forbidden tag rendered in front matter: ' + el.tagName);
+  var attrs = Object.keys(el.attributes);
+  attrs.forEach(function(attr) {
+    assert(!/^on/i.test(attr), 'Event handler attribute in front matter: ' + attr);
+    assert(attr !== 'id' && attr !== 'name' && attr !== 'style', 'Forbidden attribute in front matter: ' + attr);
+  });
+  if (el.tagName === 'A') {
+    fmLinks.push(el.attributes['href']);
+  }
+});
+assert.deepStrictEqual(fmLinks, ['https://hackedyour.info/about'], 'Only safe https URL in front matter should render as <a>');
+assert(fmRoot.textContent.indexOf('<script>alert(1)</script>') !== -1, 'Hostile script in front matter must render as literal text');
+assert(fmRoot.textContent.indexOf('javascript:alert(1)') !== -1, 'javascript: URL in front matter must degrade to literal text');
+
+// Single-line front matter regression test (must not render Setext H2)
+var singleLineFmRoot = global.document.createElement('div');
+domMarkdown.render('---\ntitle: Single Line\n---\n\nParagraph body.', singleLineFmRoot);
+var singleFmElements = [];
+(function walkSingle(n) {
+  for (var i = 0; i < n.childNodes.length; i++) {
+    if (n.childNodes[i].nodeType === 1) {
+      singleFmElements.push(n.childNodes[i]);
+      walkSingle(n.childNodes[i]);
+    }
+  }
+})(singleLineFmRoot);
+assert.strictEqual(
+  singleFmElements.filter(function(e) { return e.tagName === 'H2'; }).length,
+  0,
+  'Single-key front matter must render .md-frontmatter, not Setext H2'
+);
+assert.strictEqual(
+  singleFmElements.filter(function(e) { return e.className === 'md-frontmatter'; }).length,
+  1,
+  'Single-key front matter must render .md-frontmatter'
+);
+
+// 500KB unclosed front matter anti-ReDoS / performance check
+var hugeUnclosed = '---\ntitle: huge\n' + new Array(500001).join('a');
+var t0 = Date.now();
+var hugeDetect = domMarkdown.detect(hugeUnclosed);
+var hugeRoot = global.document.createElement('div');
+domMarkdown.render(hugeUnclosed, hugeRoot);
+var elapsedMs = Date.now() - t0;
+assert.strictEqual(hugeDetect.isMarkdown, false, '500KB unclosed --- payload must not detect as Markdown');
+assert(elapsedMs < 300, '500KB unclosed --- payload took too long (' + elapsedMs + 'ms)');
+
+console.log('5. Testing Dockerfile & CI workflow Node2Shell (CVE-2026-111497) mitigation...');
 var dockerfileSource = fs.readFileSync('./Dockerfile', 'utf8');
 assert(/^FROM\s+node:22-bookworm-slim/m.test(dockerfileSource), 'Dockerfile must use node:22-bookworm-slim to mitigate CVE-2026-111497 (Node2Shell)');
 assert(!/node:20/i.test(dockerfileSource), 'Dockerfile must not use EOL unpatched Node 20');

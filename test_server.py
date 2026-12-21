@@ -38,6 +38,8 @@ def test_homepage_and_security_headers():
     assert 'id="mode-bar"' not in r.text
     assert 'id="write-bar"' in r.text
     assert 'id="markdown"' in r.text
+    assert 'id="md-raw-btn"' in r.text
+    assert "onclick=" not in r.text.lower()
     assert r.headers.get("X-Content-Type-Options") == "nosniff"
     assert r.headers.get("Referrer-Policy") == "no-referrer"
     assert r.headers.get("X-Frame-Options") == "DENY"
@@ -97,6 +99,48 @@ def test_meta_tag_injection_prevention():
     # Ensure unescaped <script>alert(1)</script> was not injected into the HTML page
     assert "<script>alert(1)</script>" not in html_res.text
     assert "&quot;" in html_res.text
+
+def test_front_matter_seo_extraction_and_xss_resistance():
+    # YAML front matter title & description extraction + XSS/replacement breakout prevention
+    payload = (
+        '---\n'
+        '# yaml comment that must not become og:title\n'
+        'title: "Front Matter Release Plan"\n'
+        'description: "Clean summary extracted from front matter metadata."\n'
+        '---\n\n'
+        '# Body Heading\n\n'
+        'Body paragraph content.'
+    )
+    r = requests.post(f"{BASE_URL}/documents", data=payload)
+    assert r.status_code == 200
+    key = r.json()["key"]
+
+    html_res = requests.get(f"{BASE_URL}/{key}")
+    assert html_res.status_code == 200
+    assert "Front Matter Release Plan - HackedYour.info" in html_res.text
+    assert "Clean summary extracted from front matter metadata." in html_res.text
+    assert "yaml comment that must not become" not in html_res.text
+
+    # Hostile front matter attribute breakout & $' replacement injection
+    hostile_fm = (
+        '---\n'
+        'title: \'" onload="alert(1)" $\'\' <script>alert(1)</script>\'\n'
+        'description: \'$$& $\'\' " onmouseover="alert(2)"><img src=x onerror=alert(2)>\'\n'
+        '---\n'
+        '# Body\n'
+    )
+    r2 = requests.post(f"{BASE_URL}/documents", data=hostile_fm)
+    assert r2.status_code == 200
+    key2 = r2.json()["key"]
+
+    html_res2 = requests.get(f"{BASE_URL}/{key2}")
+    assert html_res2.status_code == 200
+    assert "<script>alert(1)</script>" not in html_res2.text
+    assert 'onload="alert(1)"' not in html_res2.text
+    assert 'onmouseover="alert(2)"' not in html_res2.text
+    assert "&quot; onload=&quot;alert(1)" in html_res2.text
+    assert html_res2.text.lower().count("<head>") == 1
+    assert html_res2.text.lower().count("<body>") == 1
 
 def test_static_about_document():
     # Check that static document about exists

@@ -9,6 +9,7 @@ var connectRoute = require("connect-route");
 var serveStatic = require('serve-static');
 
 var DocumentHandler = require('./lib/document_handler.js');
+var markdown = require('./static/markdown.js');
 
 // Load the configuration and set some defaults
 var config = JSON.parse(fs.readFileSync('./config.js', 'utf8'));
@@ -187,25 +188,59 @@ app.use(connectRoute(function(router) {
         var title = "HackedYour.info";
         
         if (data && typeof data === 'string') {
-          var lines = data.split(/\r?\n/);
-          for (var li = 0; li < lines.length; li++) {
-            var rawLine = lines[li].replace(/^\s+|\s+$/g, '');
-            if (!rawLine) continue;
-            var headingMatch = rawLine.match(/^#{1,6}\s+(.+)$/);
-            if (headingMatch) {
-              title = headingMatch[1].replace(/<[^>]*>?/gm, '').replace(/[`*_~]/g, '').trim();
-              if (title.length > 70) {
-                title = title.substring(0, 67).trim() + "...";
+          var sampleSlice = data.length > 32768 ? data.substring(0, 32768) : data;
+          var fm = markdown.parseFrontMatter(sampleSlice);
+          var bodyForMeta = fm.hasFrontMatter ? fm.body : sampleSlice;
+
+          var fmTitle = (fm.hasFrontMatter && Object.prototype.hasOwnProperty.call(fm.meta, 'title') && typeof fm.meta.title === 'string')
+            ? fm.meta.title.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/<[^>]*>?/gm, '').trim()
+            : '';
+
+          if (fmTitle) {
+            title = fmTitle;
+            if (title.length > 70) {
+              title = title.substring(0, 67).trim() + "...";
+            }
+          } else {
+            var lines = bodyForMeta.split(/\r?\n/);
+            var inFence = false;
+            for (var li = 0; li < lines.length; li++) {
+              var rawLine = lines[li].replace(/^\s+|\s+$/g, '');
+              if (!rawLine) continue;
+              if (/^(`{3,}|~{3,})/.test(rawLine)) {
+                inFence = !inFence;
+                continue;
               }
-              break;
+              if (inFence) continue;
+              var headingMatch = rawLine.match(/^#{1,6}\s+(.+)$/);
+              if (headingMatch) {
+                title = headingMatch[1].replace(/<[^>]*>?/gm, '').replace(/[`*_~]/g, '').trim();
+                if (title.length > 70) {
+                  title = title.substring(0, 67).trim() + "...";
+                }
+                break;
+              }
             }
           }
 
-          var text = data.replace(/<[^>]*>?/gm, '').replace(/(\r\n|\n|\r)/gm, " ");
+          var fmDesc = '';
+          if (fm.hasFrontMatter) {
+            var descKeys = ['description', 'summary', 'excerpt'];
+            for (var dk = 0; dk < descKeys.length; dk++) {
+              var kName = descKeys[dk];
+              if (Object.prototype.hasOwnProperty.call(fm.meta, kName) && typeof fm.meta[kName] === 'string' && fm.meta[kName].trim()) {
+                fmDesc = fm.meta[kName].replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/<[^>]*>?/gm, '').trim();
+                break;
+              }
+            }
+          }
+
+          var rawDescSource = fmDesc || bodyForMeta;
+          var text = rawDescSource.replace(/<[^>]*>?/gm, '').replace(/(\r\n|\n|\r)/gm, " ").replace(/\s+/g, " ").trim();
           if (text.length > 200) {
             description = text.substring(0, 197).trim() + "...";
-          } else {
-            description = text.trim() || description;
+          } else if (text) {
+            description = text;
           }
         }
         

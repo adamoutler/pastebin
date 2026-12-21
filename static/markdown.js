@@ -88,6 +88,291 @@
     return null;
   }
 
+  var FORBIDDEN_META_KEYS = {
+    '__proto__': true,
+    'constructor': true,
+    'prototype': true
+  };
+
+  function createNullMap() {
+    return Object.create ? Object.create(null) : {};
+  }
+
+  function unquoteScalar(val) {
+    var s = trimStr(val);
+    if (s.length >= 2) {
+      var first = s.charAt(0);
+      var last = s.charAt(s.length - 1);
+      if (first === '"' && last === '"') {
+        return s.substring(1, s.length - 1)
+          .replace(/\\"/g, '"')
+          .replace(/\\n/g, '\n')
+          .replace(/\\t/g, '\t')
+          .replace(/\\\\/g, '\\');
+      }
+      if (first === "'" && last === "'") {
+        return s.substring(1, s.length - 1).replace(/''/g, "'");
+      }
+    }
+    return s;
+  }
+
+  function formatInlineArray(val) {
+    var s = trimStr(val);
+    if (s.length >= 2 && s.charAt(0) === '[' && s.charAt(s.length - 1) === ']') {
+      var inner = trimStr(s.substring(1, s.length - 1));
+      if (!inner) {
+        return '';
+      }
+      var parts = inner.split(',');
+      var cleanedParts = [];
+      for (var p = 0; p < parts.length; p++) {
+        var item = unquoteScalar(parts[p]);
+        if (item !== '') {
+          cleanedParts.push(item);
+        }
+      }
+      return cleanedParts.join(', ');
+    }
+    return unquoteScalar(s);
+  }
+
+  /*
+   * Bounded, linear-time YAML (--- ... ---/...) and TOML (+++ ... +++) front matter parser.
+   * Zero multi-line backtracking regexes; null-prototype metadata map prevents prototype pollution.
+   */
+  function parseFrontMatter(text) {
+    var emptyResult = {
+      hasFrontMatter: false,
+      format: null,
+      entries: [],
+      meta: createNullMap(),
+      body: typeof text === 'string' ? text : ''
+    };
+    if (!text || typeof text !== 'string') {
+      return emptyResult;
+    }
+
+    var cleanText = text.charCodeAt(0) === 0xFEFF ? text.substring(1) : text;
+    var firstNl = cleanText.indexOf('\n');
+    if (firstNl === -1) {
+      return emptyResult;
+    }
+
+    var firstLine = cleanText.substring(0, firstNl).replace(/\r$/, '');
+    var format = null;
+    if (/^---[ \t]*$/.test(firstLine)) {
+      format = 'YAML';
+    } else if (/^\+\+\+[ \t]*$/.test(firstLine)) {
+      format = 'TOML';
+    } else {
+      return emptyResult;
+    }
+
+    var MAX_FM_BYTES = 16384;
+    var MAX_FM_LINES = 120;
+    var MAX_FM_ENTRIES = 64;
+    var MAX_LINE_LEN = 2048;
+
+    var scanSlice = cleanText.length > MAX_FM_BYTES ? cleanText.substring(0, MAX_FM_BYTES) : cleanText;
+    var scanLines = scanSlice.split('\n');
+    var maxScan = Math.min(scanLines.length, MAX_FM_LINES);
+
+    // If scanSlice was truncated mid-line at the very end, do not trust the partial final line as a delimiter
+    if (cleanText.length > MAX_FM_BYTES && maxScan === scanLines.length) {
+      maxScan = maxScan - 1;
+    }
+
+    var closeLineIdx = -1;
+    var byteOffsetAfterClose = firstNl + 1;
+    for (var li = 1; li < maxScan; li++) {
+      var rawScan = scanLines[li];
+      byteOffsetAfterClose += rawScan.length + 1;
+      var candidate = rawScan.replace(/\r$/, '');
+      if (candidate.length > MAX_LINE_LEN) {
+        return emptyResult;
+      }
+      if (format === 'YAML' && /^(?:---|\.\.\.)[ \t]*$/.test(candidate)) {
+        closeLineIdx = li;
+        break;
+      }
+      if (format === 'TOML' && /^\+\+\+[ \t]*$/.test(candidate)) {
+        closeLineIdx = li;
+        break;
+      }
+    }
+
+    if (closeLineIdx === -1) {
+      return emptyResult;
+    }
+
+    var entries = [];
+    var meta = createNullMap();
+    var sectionPrefix = '';
+    var idx = 1;
+
+    while (idx < closeLineIdx) {
+      var raw = scanLines[idx].replace(/\r$/, '');
+      var trimmed = trimStr(raw);
+
+      if (trimmed === '' || trimmed.charAt(0) === '#') {
+        idx++;
+        continue;
+      }
+
+      if (format === 'TOML') {
+        var secMatch = trimmed.match(/^\[([A-Za-z0-9_.-]{1,64})\]$/);
+        if (secMatch) {
+          sectionPrefix = secMatch[1] + '.';
+          idx++;
+          continue;
+        }
+
+        var eqPos = raw.indexOf('=');
+        if (eqPos === -1) {
+          return emptyResult;
+        }
+        var tomlKeyRaw = trimStr(raw.substring(0, eqPos));
+        if (!/^[A-Za-z0-9_.-]{1,64}$/.test(tomlKeyRaw)) {
+          return emptyResult;
+        }
+        var tomlValRaw = trimStr(raw.substring(eqPos + 1));
+
+        // Handle multi-line TOML arrays: tags = [\n "a",\n "b"\n]
+        if (tomlValRaw.charAt(0) === '[' && tomlValRaw.indexOf(']') === -1) {
+          var arrParts = [tomlValRaw];
+          idx++;
+          while (idx < closeLineIdx) {
+            var nextArrLine = trimStr(scanLines[idx].replace(/\r$/, ''));
+            if (nextArrLine.charAt(0) !== '#') {
+              arrParts.push(nextArrLine);
+              if (nextArrLine.indexOf(']') !== -1) {
+                break;
+              }
+            }
+            idx++;
+          }
+          tomlValRaw = arrParts.join(' ');
+        }
+
+        var fullTomlKey = sectionPrefix + tomlKeyRaw;
+        var cleanTomlVal = formatInlineArray(tomlValRaw);
+        if (entries.length < MAX_FM_ENTRIES) {
+          entries.push({ key: fullTomlKey, value: cleanTomlVal });
+          var lowerTomlKey = fullTomlKey.toLowerCase();
+          if (!Object.prototype.hasOwnProperty.call(FORBIDDEN_META_KEYS, lowerTomlKey)) {
+            meta[lowerTomlKey] = cleanTomlVal;
+          }
+        }
+        idx++;
+      } else {
+        // YAML line parsing
+        var colonPos = raw.indexOf(':');
+        if (colonPos === -1 || /^\s/.test(raw)) {
+          return emptyResult;
+        }
+        var yamlKey = trimStr(raw.substring(0, colonPos));
+        if (!/^[A-Za-z0-9_.-]{1,64}$/.test(yamlKey)) {
+          return emptyResult;
+        }
+        var afterColon = raw.substring(colonPos + 1);
+        if (afterColon.length > 0 && afterColon.charAt(0) !== ' ' && afterColon.charAt(0) !== '\t' && afterColon !== '') {
+          return emptyResult;
+        }
+        var yamlValRaw = trimStr(afterColon);
+        var finalYamlVal = '';
+
+        if (/^[|>][-+]?$/.test(yamlValRaw)) {
+          // Block scalar (| or >)
+          var isFolded = yamlValRaw.charAt(0) === '>';
+          var blockLines = [];
+          idx++;
+          while (idx < closeLineIdx) {
+            var blkRaw = scanLines[idx].replace(/\r$/, '');
+            var blkTrim = trimStr(blkRaw);
+            if (blkTrim === '') {
+              blockLines.push('');
+              idx++;
+              continue;
+            }
+            if (/^[ \t]+/.test(blkRaw)) {
+              blockLines.push(blkTrim);
+              idx++;
+              continue;
+            }
+            break;
+          }
+          finalYamlVal = trimStr(blockLines.join(isFolded ? ' ' : '\n'));
+        } else if (yamlValRaw === '') {
+          // Multi-line YAML list or nested indented key-values
+          var subItems = [];
+          idx++;
+          while (idx < closeLineIdx) {
+            var subRaw = scanLines[idx].replace(/\r$/, '');
+            var subTrim = trimStr(subRaw);
+            if (subTrim === '' || subTrim.charAt(0) === '#') {
+              idx++;
+              continue;
+            }
+            if (/^[ \t]*-[ \t]+/.test(subRaw)) {
+              subItems.push(unquoteScalar(subRaw.replace(/^[ \t]*-[ \t]+/, '')));
+              idx++;
+              continue;
+            }
+            if (/^[ \t]+[A-Za-z0-9_.-]{1,64}:/.test(subRaw)) {
+              var subColon = subTrim.indexOf(':');
+              var subK = trimStr(subTrim.substring(0, subColon));
+              var subV = unquoteScalar(subTrim.substring(subColon + 1));
+              subItems.push(subV ? (subK + ': ' + subV) : subK);
+              idx++;
+              continue;
+            }
+            break;
+          }
+          finalYamlVal = subItems.join(', ');
+        } else {
+          finalYamlVal = formatInlineArray(yamlValRaw);
+          idx++;
+          // Continuation lines if indented plain scalar
+          while (idx < closeLineIdx) {
+            var contRaw = scanLines[idx].replace(/\r$/, '');
+            var contTrim = trimStr(contRaw);
+            if (contTrim !== '' && contTrim.charAt(0) !== '#' && /^[ \t]+/.test(contRaw) && !/^[ \t]*-[ \t]+/.test(contRaw) && !/^[ \t]+[A-Za-z0-9_.-]{1,64}:/.test(contRaw)) {
+              finalYamlVal += ' ' + unquoteScalar(contTrim);
+              idx++;
+            } else {
+              break;
+            }
+          }
+        }
+
+        if (entries.length < MAX_FM_ENTRIES) {
+          entries.push({ key: yamlKey, value: finalYamlVal });
+          var lowerYamlKey = yamlKey.toLowerCase();
+          if (!Object.prototype.hasOwnProperty.call(FORBIDDEN_META_KEYS, lowerYamlKey)) {
+            meta[lowerYamlKey] = finalYamlVal;
+          }
+        }
+      }
+    }
+
+    if (entries.length === 0) {
+      return emptyResult;
+    }
+
+    var body = byteOffsetAfterClose <= cleanText.length
+      ? cleanText.substring(byteOffsetAfterClose)
+      : '';
+
+    return {
+      hasFrontMatter: true,
+      format: format,
+      entries: entries,
+      meta: meta,
+      body: body
+    };
+  }
+
   function detectMarkdown(text) {
     if (!text || typeof text !== 'string') {
       return { isMarkdown: false, score: 0 };
@@ -113,7 +398,13 @@
       } catch (e) {}
     }
 
-    var lines = text.slice(0, 32768).split(/\r?\n/);
+    var fm = parseFrontMatter(text);
+    if (fm.hasFrontMatter && trimStr(fm.body) === '') {
+      return { isMarkdown: false, score: -10 };
+    }
+
+    var bodyToAnalyze = fm.hasFrontMatter ? fm.body : text;
+    var lines = bodyToAnalyze.slice(0, 32768).split(/\r?\n/);
     var maxLines = Math.min(lines.length, 250);
 
     var score = 0;
@@ -369,6 +660,14 @@
       }
     }
 
+    if (fm.hasFrontMatter && nonEmptyOutsideFence > 0 &&
+        (codeLikeLines / nonEmptyOutsideFence) <= 0.25 &&
+        (yamlLikeLines / nonEmptyOutsideFence) <= 0.40 &&
+        diffHeaderLines < 2 &&
+        score >= 2) {
+      score += 3;
+    }
+
     return { isMarkdown: score >= 5, score: score };
   }
 
@@ -505,7 +804,46 @@
     return aligns;
   }
 
-  function renderMarkdown(text, containerEl) {
+  function renderFrontMatterNode(fm) {
+    var box = createSafeElement('div', 'md-frontmatter');
+    var table = createSafeElement('table', 'md-fm-table');
+    var tbody = createSafeElement('tbody');
+
+    for (var idx = 0; idx < fm.entries.length; idx++) {
+      var entry = fm.entries[idx];
+      var tr = createSafeElement('tr', 'md-fm-row');
+      var th = createSafeElement('th', 'md-fm-key');
+      th.textContent = entry.key;
+      var td = createSafeElement('td', 'md-fm-val');
+
+      var valStr = String(entry.value || '');
+      if (/^https?:\/\/\S+$/i.test(valStr)) {
+        var safeUrl = sanitizeUrl(valStr);
+        if (safeUrl) {
+          var aNode = createSafeElement('a', 'md-link');
+          aNode.setAttribute('href', safeUrl.href);
+          aNode.setAttribute('target', '_blank');
+          aNode.setAttribute('rel', 'noopener noreferrer nofollow');
+          aNode.textContent = valStr;
+          td.appendChild(aNode);
+        } else {
+          td.textContent = valStr;
+        }
+      } else {
+        td.textContent = valStr;
+      }
+
+      tr.appendChild(th);
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+
+    table.appendChild(tbody);
+    box.appendChild(table);
+    return box;
+  }
+
+  function renderMarkdown(text, containerEl, isNested) {
     if (!containerEl) {
       return;
     }
@@ -516,9 +854,18 @@
     }
 
     var safeInput = text.length > 524288 ? text.substring(0, 524288) : text;
+    var fragment = document.createDocumentFragment();
+
+    if (!isNested) {
+      var fm = parseFrontMatter(safeInput);
+      if (fm.hasFrontMatter) {
+        fragment.appendChild(renderFrontMatterNode(fm));
+        safeInput = fm.body;
+      }
+    }
+
     var lines = safeInput.split(/\r?\n/);
     var numLines = lines.length;
-    var fragment = document.createDocumentFragment();
 
     var i = 0;
     while (i < numLines) {
@@ -641,7 +988,7 @@
           i++;
         }
         var bqEl = createSafeElement('blockquote', 'md-blockquote');
-        renderMarkdown(quoteLines.join('\n'), bqEl);
+        renderMarkdown(quoteLines.join('\n'), bqEl, true);
         fragment.appendChild(bqEl);
         continue;
       }
@@ -732,6 +1079,7 @@
   var api = {
     detect: detectMarkdown,
     render: renderMarkdown,
+    parseFrontMatter: parseFrontMatter,
     sanitizeUrl: sanitizeUrl
   };
 
