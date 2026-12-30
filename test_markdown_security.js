@@ -534,16 +534,34 @@ assert.deepStrictEqual(h2SectionsSeen, ['## Documentation', '## Agent Skill', '#
 
 assert(sampleLlms.indexOf("'https://hackedyour.info/documents'") !== -1, 'llms.txt must single-quote URL');
 assert(sampleLlms.indexOf('/skill.tar.gz') !== -1, 'llms.txt must reference skill.tar.gz');
+assert(sampleLlms.indexOf('SKILL_DIR') !== -1, 'llms.txt must expose SKILL_DIR');
 assert(sampleLlms.indexOf('~/.claude/skills') !== -1, 'llms.txt must include Claude Code install path');
 assert(sampleLlms.indexOf('~/.agents/skills') !== -1, 'llms.txt must include .agents/skills install path');
+assert(sampleLlms.indexOf('| tar') === -1, 'llms.txt must not pipe unverified curl output directly into tar');
+assert(
+  sampleLlms.indexOf('sha256sum -c') !== -1 &&
+  sampleLlms.indexOf('tar -xzf') !== -1 &&
+  sampleLlms.indexOf('sha256sum -c') < sampleLlms.indexOf('tar -xzf'),
+  'llms.txt must verify SHA-256 before extracting archive'
+);
 assert(sampleLlms.indexOf('indefinitely') !== -1, 'llms.txt must document retention');
 assert(sampleLlms.indexOf('DELETE') !== -1, 'llms.txt must document immutability / no DELETE');
 assert(sampleLlms.indexOf('rate limit') !== -1, 'llms.txt must document rate limits');
 
 assert(sampleLlmsFull.indexOf('~/.claude/skills') !== -1, 'llms-full.txt must include Claude Code install path');
 assert(sampleLlmsFull.indexOf('~/.agents/skills') !== -1, 'llms-full.txt must include .agents/skills install path');
+assert(sampleLlmsFull.indexOf('| tar') === -1, 'llms-full.txt must not pipe unverified curl output directly into tar');
+assert(
+  sampleLlmsFull.indexOf('sha256sum -c') !== -1 &&
+  sampleLlmsFull.indexOf('tar -xzf') !== -1 &&
+  sampleLlmsFull.indexOf('sha256sum -c') < sampleLlmsFull.indexOf('tar -xzf'),
+  'llms-full.txt must verify SHA-256 before extracting archive'
+);
 assert(sampleLlmsFull.indexOf('sha256sum -c') !== -1, 'llms-full.txt must include sha256sum verification');
 assert(sampleLlmsFull.indexOf('indefinitely') !== -1, 'llms-full.txt must document retention');
+
+var readmeContent = fs.readFileSync('./README.md', 'utf8');
+assert(readmeContent.indexOf('| tar') === -1, 'README.md must not pipe unverified curl output directly into tar');
 
 assert(sampleSkill.indexOf('name: pastebin') !== -1, 'SKILL.md missing name frontmatter');
 assert(sampleSkill.indexOf('description:') !== -1, 'SKILL.md missing description frontmatter');

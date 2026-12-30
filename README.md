@@ -54,29 +54,49 @@ printf '%s\n' 'Hello from curl' | curl -fsS -X POST 'https://<Domain or IP>:<por
 ```
 
 ### Install the Reusable Agent Skill (v1.0.0)
-Replace `~/` with `./` for a project-local install:
+Download once into a temporary directory, verify SHA-256 on that exact file, and extract or copy only after verification succeeds. Use `$HOME/.claude/skills` (Claude Code) or `$HOME/.agents/skills` (Antigravity, Gemini CLI, OpenAI Codex), or `./.claude/skills` / `./.agents/skills` for a project-local install:
 
 ```bash
-# Claude Code (personal: ~/.claude/skills/pastebin)
-mkdir -p ~/.claude/skills && curl -fsSL 'https://<Domain or IP>:<port>/skill.tar.gz' | tar -xz -C ~/.claude/skills
+# Verified archive install
+(
+  set -euo pipefail
+  SKILL_DIR="${SKILL_DIR:-$HOME/.agents/skills}"   # or "$HOME/.claude/skills"
+  TMPDIR=$(mktemp -d)
+  trap 'rm -rf "$TMPDIR"' EXIT
+  curl -fsSL 'https://<Domain or IP>:<port>/skill.tar.gz' -o "$TMPDIR/pastebin-skill.tar.gz"
+  curl -fsSL 'https://<Domain or IP>:<port>/skill.sha256' -o "$TMPDIR/SHA256SUMS"
+  (cd "$TMPDIR" && grep '  pastebin-skill\.tar\.gz$' SHA256SUMS | sha256sum -c -)
+  mkdir -p "$SKILL_DIR"
+  tar -xzf "$TMPDIR/pastebin-skill.tar.gz" -C "$SKILL_DIR"
+)
 
-# Antigravity, Gemini CLI, and OpenAI Codex (personal: ~/.agents/skills/pastebin)
-mkdir -p ~/.agents/skills && curl -fsSL 'https://<Domain or IP>:<port>/skill.tar.gz' | tar -xz -C ~/.agents/skills
-
-# Or install SKILL.md directly
-mkdir -p ~/.claude/skills/pastebin && curl -fsSL 'https://<Domain or IP>:<port>/skill.md' -o ~/.claude/skills/pastebin/SKILL.md
-mkdir -p ~/.agents/skills/pastebin && curl -fsSL 'https://<Domain or IP>:<port>/skill.md' -o ~/.agents/skills/pastebin/SKILL.md
+# Verified direct SKILL.md install
+(
+  set -euo pipefail
+  SKILL_DIR="${SKILL_DIR:-$HOME/.agents/skills}/pastebin"   # or "$HOME/.claude/skills/pastebin"
+  TMPDIR=$(mktemp -d)
+  trap 'rm -rf "$TMPDIR"' EXIT
+  curl -fsSL 'https://<Domain or IP>:<port>/skill.md' -o "$TMPDIR/SKILL.md"
+  curl -fsSL 'https://<Domain or IP>:<port>/skill.sha256' -o "$TMPDIR/SHA256SUMS"
+  (cd "$TMPDIR" && grep '  SKILL\.md$' SHA256SUMS | sha256sum -c -)
+  mkdir -p "$SKILL_DIR"
+  cp "$TMPDIR/SKILL.md" "$SKILL_DIR/SKILL.md"
+)
 ```
 
 ### Verify Skill Checksums
 All skill endpoints return `X-Skill-Version`, and `/skill.md` plus `/skill.tar.gz` emit `X-Content-SHA256` and `ETag` matching `/skill.sha256`:
 
 ```bash
-TMPDIR=$(mktemp -d)
-curl -fsSL 'https://<Domain or IP>:<port>/skill.md' -o "$TMPDIR/SKILL.md"
-curl -fsSL 'https://<Domain or IP>:<port>/skill.tar.gz' -o "$TMPDIR/pastebin-skill.tar.gz"
-curl -fsSL 'https://<Domain or IP>:<port>/skill.sha256' -o "$TMPDIR/SHA256SUMS"
-(cd "$TMPDIR" && sha256sum -c SHA256SUMS)
+(
+  set -euo pipefail
+  TMPDIR=$(mktemp -d)
+  trap 'rm -rf "$TMPDIR"' EXIT
+  curl -fsSL 'https://<Domain or IP>:<port>/skill.md' -o "$TMPDIR/SKILL.md"
+  curl -fsSL 'https://<Domain or IP>:<port>/skill.tar.gz' -o "$TMPDIR/pastebin-skill.tar.gz"
+  curl -fsSL 'https://<Domain or IP>:<port>/skill.sha256' -o "$TMPDIR/SHA256SUMS"
+  (cd "$TMPDIR" && sha256sum -c SHA256SUMS)
+)
 ```
 
 Note: because `SKILL.md` is generated dynamically with the accessed host or IP, same-origin SHA-256 digests protect against truncation and transit corruption rather than server compromise. For out-of-band trust, audit against this repository.

@@ -244,6 +244,8 @@ def test_dynamic_llms_txt_and_skill_endpoints():
     assert "Host" in r_llms.headers.get("Vary", "")
     assert "X-Forwarded-Proto" in r_llms.headers.get("Vary", "")
     assert r_llms.headers.get("X-Skill-Version") == "1.0.0"
+    assert "| tar" not in r_llms.text
+    assert r_llms.text.index("sha256sum -c") < r_llms.text.index("tar -xzf")
 
     # Full manual endpoint
     r_full = requests.get(f"{BASE_URL}/llms-full.txt", headers=headers_domain)
@@ -254,6 +256,8 @@ def test_dynamic_llms_txt_and_skill_endpoints():
     assert "X-Forwarded-Proto" in r_full.headers.get("Vary", "")
     assert "~/.claude/skills" in r_full.text
     assert "~/.agents/skills" in r_full.text
+    assert "| tar" not in r_full.text
+    assert r_full.text.index("sha256sum -c") < r_full.text.index("tar -xzf")
     assert "indefinitely" in r_full.text
     assert "DELETE" in r_full.text
     assert "Rate Limits" in r_full.text
