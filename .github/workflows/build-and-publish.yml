@@ -49,7 +49,7 @@ jobs:
           docker run -d --name pastebin-smoke-test -p 127.0.0.1:17777:7777 pastebin-smoke
 
           python3 - <<'PY'
-          import io, struct, tarfile, time, requests
+          import hashlib, io, struct, tarfile, time, requests
 
           base = "http://127.0.0.1:17777"
           for _ in range(30):
@@ -61,13 +61,24 @@ jobs:
           else:
               raise SystemExit("Container failed to start")
 
-          # Dynamic llms.txt & skill checks
-          assert "'https://hackedyour.info/documents'" in requests.get(
-              f"{base}/llms.txt",
-              headers={"Host": "hackedyour.info", "X-Forwarded-Proto": "https"},
-              timeout=5,
-          ).text
-          tar_bytes = requests.get(f"{base}/skill.tar.gz", timeout=5).content
+          # Dynamic llms.txt, llms-full.txt & skill integrity checks
+          hdrs = {"Host": "hackedyour.info", "X-Forwarded-Proto": "https"}
+          llms_txt = requests.get(f"{base}/llms.txt", headers=hdrs, timeout=5).text
+          assert "Base URL: https://hackedyour.info/" in llms_txt
+          assert "'https://hackedyour.info/documents'" in llms_txt
+          assert "https://hackedyour.info/llms-full.txt" in requests.get(f"{base}/llms.txt", headers=hdrs, timeout=5).text
+          assert "indefinitely" in requests.get(f"{base}/llms-full.txt", headers=hdrs, timeout=5).text
+
+          skill_r = requests.get(f"{base}/skill.md", headers=hdrs, timeout=5)
+          assert "Content-Disposition" not in skill_r.headers
+          tar_r = requests.get(f"{base}/skill.tar.gz", headers=hdrs, timeout=5)
+          sums_txt = requests.get(f"{base}/skill.sha256", headers=hdrs, timeout=5).text
+          skill_sha = hashlib.sha256(skill_r.content).hexdigest()
+          tar_sha = hashlib.sha256(tar_r.content).hexdigest()
+          assert f"{skill_sha}  SKILL.md" in sums_txt
+          assert f"{tar_sha}  pastebin-skill.tar.gz" in sums_txt
+
+          tar_bytes = tar_r.content
           with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
               assert [m.name.rstrip("/") for m in tf.getmembers()] == ["pastebin", "pastebin/SKILL.md"]
 

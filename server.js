@@ -308,6 +308,9 @@ app.use(connectRoute(function(router) {
   router.get('/llms.txt', function(request, response) {
     llmsSkill.handleLlmsTxt(request, response, config);
   });
+  router.get('/llms-full.txt', function(request, response) {
+    llmsSkill.handleLlmsFullTxt(request, response, config);
+  });
   router.get('/skill.md', function(request, response) {
     llmsSkill.handleSkillMd(request, response, config);
   });
@@ -322,6 +325,12 @@ app.use(connectRoute(function(router) {
   });
   router.get('/skill/pastebin.tar.gz', function(request, response) {
     llmsSkill.handleSkillTarGz(request, response, config);
+  });
+  router.get('/skill.sha256', function(request, response) {
+    llmsSkill.handleSkillSha256(request, response, config);
+  });
+  router.get('/skill/SHA256SUMS', function(request, response) {
+    llmsSkill.handleSkillSha256(request, response, config);
   });
 
   // get raw documents

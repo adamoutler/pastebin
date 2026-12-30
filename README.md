@@ -22,8 +22,9 @@ Originally derived from [haste-server](https://github.com/seejohnrun/haste-serve
   - Uses a dedicated `?preview=1` mode that caps server payloads to 80 lines / 8,192 characters and locks the viewport to avoid oversized captures that exceed ImageMagick height policies.
   - Stages images on the same filesystem inside `static/images/.tmp/` with PNG magic-header validation and atomic `rename(2)` commits.
   - Automatically detects and regenerates missing or oversized/corrupt (`> 1.5 MiB`) legacy preview PNGs, and serves fallback `codeicon.png` strictly with `Cache-Control: no-store` so reverse proxies never cache temporary fallbacks.
-- **Dynamic `/llms.txt` & Installable Agent Skill:**
-  - Generates `/llms.txt`, `/skill.md` (aliases `/SKILL.md`, `/skill/SKILL.md`), and `/skill.tar.gz` (alias `/skill/pastebin.tar.gz`) dynamically using the strictly validated `Host` header (or socket IP when `Host` is absent).
+- **Dynamic `/llms.txt` v2.1 & Installable Agent Skill:**
+  - Serves an `llmstxt.org` v2.1 compliant `/llms.txt` index, `/llms-full.txt` full operational manual, versioned `/skill.md` (aliases `/SKILL.md`, `/skill/SKILL.md`), deterministic `/skill.tar.gz` (alias `/skill/pastebin.tar.gz`), and dynamic `/skill.sha256` (alias `/skill/SHA256SUMS`) checksums using the strictly validated `Host` header (or socket IP when `Host` is absent).
+  - Includes a compact robot-head `llms` button on the bottom right of the main toolbar linking directly to `/llms.txt`.
   - Rejects malformed or hostile headers and defaults to `<Domain or IP>:<port>` so injected payloads can never enter generated `curl` commands, Markdown, or archives.
 
 ## Dynamic `/llms.txt` and Agent Skill
@@ -32,7 +33,11 @@ Every endpoint below adapts automatically to the domain or IP used to access the
 
 ### Read LLM Instructions
 ```bash
+# llmstxt.org v2.1 compliant index
 curl -fsS 'https://<Domain or IP>:<port>/llms.txt'
+
+# Full operational manual
+curl -fsS 'https://<Domain or IP>:<port>/llms-full.txt'
 ```
 
 ### Post a Paste with `curl`
@@ -48,18 +53,42 @@ echo "Raw:  https://<Domain or IP>:<port>/raw/${KEY}"
 printf '%s\n' 'Hello from curl' | curl -fsS -X POST 'https://<Domain or IP>:<port>/documents' --data-binary @-
 ```
 
-### Install the Reusable Agent Skill
-Works across Antigravity, Gemini CLI, Claude Code, and OpenAI Codex (use `.agents/skills` instead of `~/.agents/skills` for a project-local install):
+### Install the Reusable Agent Skill (v1.0.0)
+Replace `~/` with `./` for a project-local install:
 
 ```bash
-# Install from dynamic archive (.tar.gz)
+# Claude Code (personal: ~/.claude/skills/pastebin)
+mkdir -p ~/.claude/skills && curl -fsSL 'https://<Domain or IP>:<port>/skill.tar.gz' | tar -xz -C ~/.claude/skills
+
+# Antigravity, Gemini CLI, and OpenAI Codex (personal: ~/.agents/skills/pastebin)
 mkdir -p ~/.agents/skills && curl -fsSL 'https://<Domain or IP>:<port>/skill.tar.gz' | tar -xz -C ~/.agents/skills
 
 # Or install SKILL.md directly
+mkdir -p ~/.claude/skills/pastebin && curl -fsSL 'https://<Domain or IP>:<port>/skill.md' -o ~/.claude/skills/pastebin/SKILL.md
 mkdir -p ~/.agents/skills/pastebin && curl -fsSL 'https://<Domain or IP>:<port>/skill.md' -o ~/.agents/skills/pastebin/SKILL.md
 ```
 
-The archive is built purely in memory with Node.js `zlib` and a POSIX `ustar` writer containing only `pastebin/` and `pastebin/SKILL.md`.
+### Verify Skill Checksums
+All skill endpoints return `X-Skill-Version`, and `/skill.md` plus `/skill.tar.gz` emit `X-Content-SHA256` and `ETag` matching `/skill.sha256`:
+
+```bash
+TMPDIR=$(mktemp -d)
+curl -fsSL 'https://<Domain or IP>:<port>/skill.md' -o "$TMPDIR/SKILL.md"
+curl -fsSL 'https://<Domain or IP>:<port>/skill.tar.gz' -o "$TMPDIR/pastebin-skill.tar.gz"
+curl -fsSL 'https://<Domain or IP>:<port>/skill.sha256' -o "$TMPDIR/SHA256SUMS"
+(cd "$TMPDIR" && sha256sum -c SHA256SUMS)
+```
+
+Note: because `SKILL.md` is generated dynamically with the accessed host or IP, same-origin SHA-256 digests protect against truncation and transit corruption rather than server compromise. For out-of-band trust, audit against this repository.
+
+The archive is built purely in memory with Node.js `zlib` and a POSIX `ustar` writer (`mtime=0`, `uid=0`, `gid=0`) containing only `pastebin/` and `pastebin/SKILL.md`.
+
+## Lifecycle & Limits
+
+- **Retention:** Pastes persist indefinitely on disk with no automatic TTL or expiration.
+- **Immutability:** Pastes cannot be modified or deleted via public API (no `DELETE` or `PUT` endpoints). Duplicating (`Ctrl + D`) or re-posting creates a new key.
+- **Size Limits:** Maximum paste size is `5000000` bytes (`400` empty, `413` oversized).
+- **Rate Limits:** No application-layer rate limiter is enforced (governed by the upstream reverse proxy). Preview image generation is bounded to 1 concurrent worker and 32 queued jobs without failing `POST /documents`.
 
 ## HTTP API Reference
 
@@ -70,9 +99,11 @@ The archive is built purely in memory with Node.js `zlib` and a POSIX `ustar` wr
 | `GET` | `/raw/:id` | `200 text/plain; charset=utf-8` | Raw paste content with `nosniff` |
 | `GET` | `/:id` | `200 text/html; charset=utf-8` | Web viewer with dynamic Open Graph / Twitter metadata |
 | `GET` | `/images/:id.png` | `200 image/png` | `780x600` preview PNG; `no-store` fallback while pending |
-| `GET` | `/llms.txt` | `200 text/plain; charset=utf-8` | Dynamic `curl` and skill install guide (`no-store`) |
-| `GET` | `/skill.md` | `200 text/markdown; charset=utf-8` | Installable Agent Skill (`SKILL.md` / `/skill/SKILL.md`) |
-| `GET` | `/skill.tar.gz` | `200 application/gzip` | Installable `pastebin/SKILL.md` archive (`/skill/pastebin.tar.gz`) |
+| `GET` | `/llms.txt` | `200 text/plain; charset=utf-8` | `llmstxt.org` v2.1 compliant index (`no-store`) |
+| `GET` | `/llms-full.txt` | `200 text/plain; charset=utf-8` | Full operational manual (`no-store`) |
+| `GET` | `/skill.md` | `200 text/markdown; charset=utf-8` | Versioned Agent Skill (`SKILL.md` / `/skill/SKILL.md`, inline) |
+| `GET` | `/skill.tar.gz` | `200 application/gzip` | Deterministic `pastebin/SKILL.md` archive (`/skill/pastebin.tar.gz`) |
+| `GET` | `/skill.sha256` | `200 text/plain; charset=utf-8` | `sha256sum -c` digests (`/skill/SHA256SUMS`) |
 
 ## Keyboard Shortcuts
 

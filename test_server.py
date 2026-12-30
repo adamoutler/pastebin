@@ -1,3 +1,4 @@
+import hashlib
 import io
 import os
 import subprocess
@@ -57,6 +58,10 @@ def test_homepage_and_security_headers():
     assert 'id="write-bar"' in r.text
     assert 'id="markdown"' in r.text
     assert 'id="md-raw-btn"' in r.text
+    assert 'id="llms-btn"' in r.text
+    assert 'href="/llms.txt"' in r.text
+    assert 'title="llms"' in r.text
+    assert '<svg class="llms-icon"' in r.text
     assert "onclick=" not in r.text.lower()
     assert r.headers.get("X-Content-Type-Options") == "nosniff"
     assert r.headers.get("Referrer-Policy") == "no-referrer"
@@ -223,22 +228,49 @@ def test_front_matter_seo_extraction_and_xss_resistance():
 
 
 def test_dynamic_llms_txt_and_skill_endpoints():
-    # Domain + X-Forwarded-Proto: https
+    # Domain + X-Forwarded-Proto: https (strict llmstxt.org v2.1)
     headers_domain = {"Host": "hackedyour.info", "X-Forwarded-Proto": "https"}
     r_llms = requests.get(f"{BASE_URL}/llms.txt", headers=headers_domain)
     assert r_llms.status_code == 200
+    assert r_llms.text.startswith("# Adam Outler's Pastebin\n\n> ")
+    assert "Base URL: https://hackedyour.info/" in r_llms.text
+    assert "## Documentation" in r_llms.text
+    assert "## Agent Skill" in r_llms.text
+    assert "## API Endpoints" in r_llms.text
+    assert "- [Full API & Operational Manual](https://hackedyour.info/llms-full.txt):" in r_llms.text
     assert "'https://hackedyour.info/documents'" in r_llms.text
     assert "--data-binary" in r_llms.text
     assert "no-store" in r_llms.headers.get("Cache-Control", "")
     assert "Host" in r_llms.headers.get("Vary", "")
     assert "X-Forwarded-Proto" in r_llms.headers.get("Vary", "")
+    assert r_llms.headers.get("X-Skill-Version") == "1.0.0"
+
+    # Full manual endpoint
+    r_full = requests.get(f"{BASE_URL}/llms-full.txt", headers=headers_domain)
+    assert r_full.status_code == 200
+    assert "text/plain" in r_full.headers.get("Content-Type", "")
+    assert "no-store" in r_full.headers.get("Cache-Control", "")
+    assert "Host" in r_full.headers.get("Vary", "")
+    assert "X-Forwarded-Proto" in r_full.headers.get("Vary", "")
+    assert "~/.claude/skills" in r_full.text
+    assert "~/.agents/skills" in r_full.text
+    assert "indefinitely" in r_full.text
+    assert "DELETE" in r_full.text
+    assert "Rate Limits" in r_full.text
 
     for skill_path in ("/skill.md", "/SKILL.md", "/skill/SKILL.md"):
         rs = requests.get(f"{BASE_URL}{skill_path}", headers=headers_domain)
         assert rs.status_code == 200
+        assert "Content-Disposition" not in rs.headers
+        assert "text/markdown" in rs.headers.get("Content-Type", "")
         assert "name: pastebin" in rs.text
+        assert 'version: "1.0.0"' in rs.text
         assert "'https://hackedyour.info/documents'" in rs.text
         assert "no-store" in rs.headers.get("Cache-Control", "")
+        expected_md_sha = hashlib.sha256(rs.content).hexdigest()
+        assert rs.headers.get("X-Skill-Version") == "1.0.0"
+        assert rs.headers.get("X-Content-SHA256") == expected_md_sha
+        assert rs.headers.get("ETag") == f'"sha256-{expected_md_sha}"'
 
     # Direct IP:port without X-Forwarded-Proto
     headers_ip = {"Host": "192.168.1.107:7777"}
@@ -261,14 +293,20 @@ def test_dynamic_llms_txt_and_skill_endpoints():
     assert "'http://<Domain or IP>:<port>/documents'" in r_hostile.text
     assert "evil.com;id" not in r_hostile.text
 
-    # Tarball extraction and byte-for-byte match
+    # Tarball extraction, SHA-256 headers, and /skill.sha256 verification
     r_skill = requests.get(f"{BASE_URL}/skill.md", headers=headers_domain)
+    md_sha = hashlib.sha256(r_skill.content).hexdigest()
+    tar_sha = None
     for tar_path in ("/skill.tar.gz", "/skill/pastebin.tar.gz"):
         rt = requests.get(f"{BASE_URL}{tar_path}", headers=headers_domain)
         assert rt.status_code == 200
         assert rt.headers.get("Content-Type") == "application/gzip"
         assert 'filename="pastebin-skill.tar.gz"' in rt.headers.get("Content-Disposition", "")
         assert "no-store" in rt.headers.get("Cache-Control", "")
+        tar_sha = hashlib.sha256(rt.content).hexdigest()
+        assert rt.headers.get("X-Skill-Version") == "1.0.0"
+        assert rt.headers.get("X-Content-SHA256") == tar_sha
+        assert rt.headers.get("ETag") == f'"sha256-{tar_sha}"'
         with tarfile.open(fileobj=io.BytesIO(rt.content), mode="r:gz") as tf:
             members = tf.getmembers()
             names = [m.name.rstrip("/") for m in members]
@@ -278,9 +316,16 @@ def test_dynamic_llms_txt_and_skill_endpoints():
             extracted = tf.extractfile(members[1]).read().decode("utf-8")
             assert extracted == r_skill.text
 
+    for sum_path in ("/skill.sha256", "/skill/SHA256SUMS"):
+        rsum = requests.get(f"{BASE_URL}{sum_path}", headers=headers_domain)
+        assert rsum.status_code == 200
+        assert "no-store" in rsum.headers.get("Cache-Control", "")
+        assert rsum.headers.get("X-Skill-Version") == "1.0.0"
+        assert rsum.text == f"{md_sha}  SKILL.md\n{tar_sha}  pastebin-skill.tar.gz\n"
+
 
 def test_head_requests_return_empty_body():
-    for path in ("/llms.txt", "/skill.md", "/skill.tar.gz", "/about"):
+    for path in ("/llms.txt", "/llms-full.txt", "/skill.md", "/skill.tar.gz", "/skill.sha256", "/about"):
         r = requests.head(f"{BASE_URL}{path}")
         assert r.status_code == 200
         assert len(r.content) == 0

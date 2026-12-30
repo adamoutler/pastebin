@@ -187,6 +187,36 @@ pre .line::before{
 	color:#0f0
 }
 
+#tools .llms-link{
+	position:absolute;
+	right:6px;
+	top:0;
+	display:inline-flex;
+	align-items:center;
+	justify-content:center;
+	height:37px;
+	width:36px;
+	color:#839496;
+	text-decoration:none
+}
+
+#tools .llms-link:after,
+#tools .llms-link *:after{
+	content:none
+}
+
+#tools .llms-link:hover,
+#tools .llms-link:focus{
+	outline:#00FF00 dotted;
+	color:#0f0
+}
+
+#tools .llms-icon{
+	display:block;
+	width:20px;
+	height:20px
+}
+
 /* Subtle Write / Preview toggle visible ONLY during Writing Mode */
 #write-bar{
 	position:fixed;

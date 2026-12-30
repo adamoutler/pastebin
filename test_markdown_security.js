@@ -2,6 +2,7 @@ var assert = require('assert');
 var fs = require('fs');
 var os = require('os');
 var path = require('path');
+var crypto = require('crypto');
 var zlib = require('zlib');
 var UglifyJS = require('uglify-js');
 var CleanCSS = require('clean-css');
@@ -506,21 +507,64 @@ assert.strictEqual(
   'http://<Domain or IP>:<port>'
 );
 
-console.log('7. Testing tar_gz.js POSIX ustar archive and llms_skill.js rendering...');
+console.log('7. Testing tar_gz.js POSIX ustar archive and llms_skill.js v2.1 + integrity...');
 var sampleSkill = llmsSkill.renderSkillMd('https://hackedyour.info', { maxLength: 5000000 });
 var sampleLlms = llmsSkill.renderLlmsTxt('https://hackedyour.info', { maxLength: 5000000 });
+var sampleLlmsFull = llmsSkill.renderLlmsFullTxt('https://hackedyour.info', { maxLength: 5000000 });
+var sampleSha256 = llmsSkill.renderSkillSha256('https://hackedyour.info', { maxLength: 5000000 });
 var fallbackLlms = llmsSkill.renderLlmsTxt('http://<Domain or IP>:<port>', { maxLength: 5000000 });
-assert(sampleSkill.indexOf('name: pastebin') !== -1, 'SKILL.md missing name frontmatter');
-assert(sampleSkill.indexOf('description:') !== -1, 'SKILL.md missing description frontmatter');
-assert(sampleSkill.indexOf("--data-binary") !== -1, 'SKILL.md must use --data-binary');
-assert(sampleSkill.indexOf("'https://hackedyour.info/documents'") !== -1, 'SKILL.md must single-quote URL');
+
+// Strict llmstxt.org v2.1 structural assertions
+var llmsLines = sampleLlms.split('\n');
+assert(/^# /.test(llmsLines[0]), 'llms.txt must start with a single H1 heading');
+assert(llmsLines[1] === '' && /^> /.test(llmsLines[2]), 'llms.txt must follow H1 with blockquote summary');
+assert(llmsLines.indexOf('Base URL: https://hackedyour.info/') !== -1, 'llms.txt missing v2.1 Base URL directive');
+assert(sampleLlms.indexOf('\n### ') === -1, 'llms.txt v2.1 must not contain H3 headings');
+var inH2Section = false;
+var h2SectionsSeen = [];
+llmsLines.forEach(function(line) {
+  if (/^## /.test(line)) {
+    inH2Section = true;
+    h2SectionsSeen.push(line);
+  } else if (inH2Section && line.trim() !== '') {
+    assert(/^- \[[^\]]+\]\(https?:\/\/[^)]+\): .+/.test(line), 'Invalid v2.1 link list line under H2: ' + line);
+  }
+});
+assert.deepStrictEqual(h2SectionsSeen, ['## Documentation', '## Agent Skill', '## API Endpoints']);
+
 assert(sampleLlms.indexOf("'https://hackedyour.info/documents'") !== -1, 'llms.txt must single-quote URL');
 assert(sampleLlms.indexOf('/skill.tar.gz') !== -1, 'llms.txt must reference skill.tar.gz');
+assert(sampleLlms.indexOf('~/.claude/skills') !== -1, 'llms.txt must include Claude Code install path');
+assert(sampleLlms.indexOf('~/.agents/skills') !== -1, 'llms.txt must include .agents/skills install path');
+assert(sampleLlms.indexOf('indefinitely') !== -1, 'llms.txt must document retention');
+assert(sampleLlms.indexOf('DELETE') !== -1, 'llms.txt must document immutability / no DELETE');
+assert(sampleLlms.indexOf('rate limit') !== -1, 'llms.txt must document rate limits');
+
+assert(sampleLlmsFull.indexOf('~/.claude/skills') !== -1, 'llms-full.txt must include Claude Code install path');
+assert(sampleLlmsFull.indexOf('~/.agents/skills') !== -1, 'llms-full.txt must include .agents/skills install path');
+assert(sampleLlmsFull.indexOf('sha256sum -c') !== -1, 'llms-full.txt must include sha256sum verification');
+assert(sampleLlmsFull.indexOf('indefinitely') !== -1, 'llms-full.txt must document retention');
+
+assert(sampleSkill.indexOf('name: pastebin') !== -1, 'SKILL.md missing name frontmatter');
+assert(sampleSkill.indexOf('description:') !== -1, 'SKILL.md missing description frontmatter');
+assert(sampleSkill.indexOf('metadata:') !== -1 && sampleSkill.indexOf('version: "' + llmsSkill.SKILL_VERSION + '"') !== -1, 'SKILL.md missing version metadata');
+assert(sampleSkill.indexOf('## Lifecycle & Limits') !== -1, 'SKILL.md missing lifecycle section');
+assert(sampleSkill.indexOf("--data-binary") !== -1, 'SKILL.md must use --data-binary');
+assert(sampleSkill.indexOf("'https://hackedyour.info/documents'") !== -1, 'SKILL.md must single-quote URL');
 assert(fallbackLlms.indexOf("'http://<Domain or IP>:<port>/documents'") !== -1, 'llms.txt fallback missing placeholder');
-assert(sampleSkill.indexOf('\u2014') === -1 && sampleSkill.indexOf('\u2013') === -1, 'SKILL.md must not contain em/en dashes');
-assert(sampleLlms.indexOf('\u2014') === -1 && sampleLlms.indexOf('\u2013') === -1, 'llms.txt must not contain em/en dashes');
+
+[sampleSkill, sampleLlms, sampleLlmsFull].forEach(function(doc) {
+  assert(doc.indexOf('\u2014') === -1 && doc.indexOf('\u2013') === -1, 'Generated docs must not contain em/en dashes');
+});
 
 var tarGzBuf = tarGzUtil.buildSkillTarGz(sampleSkill);
+var expectedSkillSha = crypto.createHash('sha256').update(Buffer.from(sampleSkill, 'utf8')).digest('hex');
+var expectedTarSha = crypto.createHash('sha256').update(tarGzBuf).digest('hex');
+assert.strictEqual(
+  sampleSha256,
+  expectedSkillSha + '  SKILL.md\n' + expectedTarSha + '  pastebin-skill.tar.gz\n',
+  'skill.sha256 output must match exact SHA-256 digests'
+);
 var tarBuf = zlib.gunzipSync(tarGzBuf);
 assert.strictEqual(tarBuf.length % 512, 0, 'Tar buffer must be multiple of 512 bytes');
 assert.strictEqual(tarBuf.slice(0, 9).toString('utf8'), 'pastebin/', 'First tar entry must be pastebin/');
@@ -590,9 +634,17 @@ Promise.all([
     fakeGen.shutdown();
     try { fs.rmSync(fakeImagesDir, { recursive: true, force: true }); } catch (e) {}
 
-    console.log('9. Testing zero-CDN frontend & CSP hygiene...');
+    console.log('9. Testing zero-CDN frontend, robot llms button, robots.txt & CSP hygiene...');
     var indexHtml = fs.readFileSync('./static/index.html', 'utf8');
     var appJs = fs.readFileSync('./static/application.js', 'utf8');
+    var robotsTxt = fs.readFileSync('./static/robots.txt', 'utf8');
+    assert(indexHtml.indexOf('id="llms-btn"') !== -1, 'index.html missing id="llms-btn"');
+    assert(indexHtml.indexOf('href="/llms.txt"') !== -1, 'index.html missing href="/llms.txt"');
+    assert(indexHtml.indexOf('title="llms"') !== -1, 'index.html missing title="llms"');
+    assert(indexHtml.indexOf('<svg class="llms-icon"') !== -1, 'index.html missing robot SVG icon');
+    ['/llms.txt', '/llms-full.txt', '/skill.md', '/skill.tar.gz', '/skill.sha256'].forEach(function(p) {
+      assert(robotsTxt.indexOf('Allow: ' + p + '\n') !== -1, 'robots.txt must allow ' + p + ' without $ anchor');
+    });
     assert(indexHtml.indexOf('ajax.googleapis.com') === -1, 'index.html must not load external Google CDN');
     var scriptTagRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
     var sMatch;
