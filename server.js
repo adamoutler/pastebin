@@ -1,20 +1,30 @@
-// Require useful stuff
+'use strict';
+
 var http = require('http');
-var url = require('url');
 var fs = require('fs');
+var path = require('path');
 
 var winston = require('winston');
 var connect = require('connect');
-var connectRoute = require("connect-route");
+var connectRoute = require('connect-route');
 var serveStatic = require('serve-static');
 
 var DocumentHandler = require('./lib/document_handler.js');
+var Store = require('./lib/store_file.js');
+var RandomKeyGenerator = require('./lib/key_generator.js');
+var ImageGenerator = require('./lib/image_generator.js');
+var baseUrlUtil = require('./lib/base_url.js');
+var llmsSkill = require('./lib/llms_skill.js');
 var markdown = require('./static/markdown.js');
 
-// Load the configuration and set some defaults
-var config = JSON.parse(fs.readFileSync('./config.js', 'utf8'));
-config.port = process.env.PORT || config.port || 8080;
+// Load configuration and apply environment overrides
+var config = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.js'), 'utf8'));
+config.port = Number(process.env.PORT) || config.port || 8080;
 config.host = process.env.HOST || config.host || 'localhost';
+
+var staticDir = path.join(__dirname, 'static');
+var imagesDir = process.env.IMAGES_DIR ? path.resolve(process.env.IMAGES_DIR) : path.join(staticDir, 'images');
+var fallbackImagePath = path.join(staticDir, 'codeicon.png');
 
 // Set up the logger
 winston.configure({
@@ -28,75 +38,85 @@ winston.configure({
     })
   ]
 });
-winston.info("Welcome to Hastebin Plus!");
+winston.info("Welcome to Adam Outler's Pastebin!");
 
-// build the store from the config on-demand - so that we don't load it for statics
-var Store, preferredStore;
-Store = require('./lib/store_file.js');
-preferredStore = new Store(config.dataPath);
+// Build the file store (md5-hashed filenames for compatibility with existing volumes)
+var preferredStore = new Store(config.dataPath);
 winston.info('Path to data: ' + config.dataPath);
 
-// Compress the static assets
+// Compress static assets using CleanCSS v5 and UglifyJS v3
 if (config.compressStaticAssets) {
-  // First compress CSS
-  var CleanCSS = require('clean-css');  
-  var list = fs.readdirSync('./static');
-  for (var i = 0; i < list.length; i++) {
-    var item = list[i];
-    var orig_code, ast;
-    if ((item.indexOf('.css') === item.length - 4) && (item.indexOf('.min.css') === -1)) {
-      dest = item.substring(0, item.length - 4) + '.min' + item.substring(item.length - 4);
-console.log(item);
-      var sourceFile = fs.readFileSync('./static/' + item, 'utf8');
-      var minifiedCss = new CleanCSS().minify(sourceFile).styles;
-      fs.writeFileSync('./static/' + dest, minifiedCss, 'utf8');
+  var CleanCSS = require('clean-css');
+  var UglifyJS = require('uglify-js');
+  var list = fs.readdirSync(staticDir);
+  var i, item, dest, sourceCode;
+
+  for (i = 0; i < list.length; i++) {
+    item = list[i];
+    if (item.slice(-4) === '.css' && item.slice(-8) !== '.min.css') {
+      dest = item.slice(0, -4) + '.min.css';
+      sourceCode = fs.readFileSync(path.join(staticDir, item), 'utf8');
+      var cssResult = new CleanCSS().minify(sourceCode);
+      if (cssResult.errors && cssResult.errors.length > 0) {
+        throw new Error('CSS minification failed for ' + item + ': ' + cssResult.errors.join('; '));
+      }
+      fs.writeFileSync(path.join(staticDir, dest), cssResult.styles, 'utf8');
       winston.info('Compressed: ' + item + ' ==> ' + dest);
     }
   }
-  
-  // Compress JavaScript
-  var UglifyJS = require("uglify-js");
-  var list = fs.readdirSync('./static');
-  for (var i = 0; i < list.length; i++) {
-    var item = list[i];
-    var orig_code, ast;
-    if ((item.indexOf('.js') === item.length - 3) && (item.indexOf('.min.js') === -1)) {
-      dest = item.substring(0, item.length - 3) + '.min' + item.substring(item.length - 3);
-      fs.writeFileSync('./static/' + dest, UglifyJS.minify('./static/' + item).code, 'utf8');
+
+  var UGLIFY_ES5_OPTIONS = {
+    webkit: true,
+    compress: {
+      arrows: false,
+      templates: false,
+      varify: true
+    },
+    output: {
+      ascii_only: true,
+      webkit: true
+    }
+  };
+
+  for (i = 0; i < list.length; i++) {
+    item = list[i];
+    if (item.slice(-3) === '.js' && item.slice(-7) !== '.min.js') {
+      dest = item.slice(0, -3) + '.min.js';
+      sourceCode = fs.readFileSync(path.join(staticDir, item), 'utf8');
+      var jsResult = UglifyJS.minify(sourceCode, UGLIFY_ES5_OPTIONS);
+      if (jsResult.error) {
+        throw new Error('JS minification failed for ' + item + ': ' + jsResult.error.message);
+      }
+      fs.writeFileSync(path.join(staticDir, dest), jsResult.code, 'utf8');
       winston.info('Compressed: ' + item + ' ==> ' + dest);
     }
   }
 }
 
-// Send the static documents into the preferred store, skipping expirations
-var path, data;
-for (var name in config.documents) {
-  path = config.documents[name];
-  data = fs.readFileSync(path, 'utf8');
-  winston.info('Loading static document: ' + name + " ==> " + path);
-  if (data) {
-      preferredStore.set(name, data, function(cb) {}, true);
-  } else {
-    winston.warn('Failed to load static document: ' + name + " ==> " + path);
-  }
-}
+// Cache index.html template once at startup
+var indexHtmlTemplate = fs.readFileSync(path.join(staticDir, 'index.html'), 'utf8');
 
-// Pick up a key generator
-var gen = require('./lib/key_generator.js');
-var keyGenerator = new gen();
+// Set up queued, atomic preview image generator
+var imageGenerator = new ImageGenerator({
+  port: config.port,
+  imagesDir: imagesDir,
+  logger: winston
+});
+imageGenerator.prepare();
 
-// Configure the document handler
+// Key generator and document handler
+var keyGenerator = new RandomKeyGenerator();
 var documentHandler = new DocumentHandler({
   store: preferredStore,
   maxLength: config.maxLength,
   keyLength: config.keyLength,
-  keyGenerator: keyGenerator
+  keyGenerator: keyGenerator,
+  imageGenerator: imageGenerator,
+  markdown: markdown
 });
 
-// Set the server up with a static cache
 var app = connect();
 
-// Helper to escape HTML attribute values safely
 var escapeHtmlAttr = function(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
@@ -106,19 +126,43 @@ var escapeHtmlAttr = function(str) {
     .replace(/'/g, '&#39;');
 };
 
-// Security headers middleware to enforce defense-in-depth and prevent script/resource injection
+var parsePathname = function(rawUrl) {
+  var raw = String(rawUrl || '/');
+  var cut = raw.search(/[?#]/);
+  var pathOnly = cut === -1 ? raw : raw.slice(0, cut);
+  try {
+    pathOnly = decodeURIComponent(pathOnly);
+  } catch (err) {
+    return null;
+  }
+  return pathOnly.replace(/^\/+/, '/');
+};
+
+var hasStaticDoc = function(id) {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(config.documents, id);
+};
+
+var parsePreviewFlag = function(rawUrl) {
+  try {
+    return new URL(rawUrl || '/', 'http://localhost').searchParams.get('preview') === '1';
+  } catch (err) {
+    return false;
+  }
+};
+
+// Security headers middleware (strict script-src 'self', zero external CDNs)
 app.use(function(request, response, next) {
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Frame-Options', 'DENY');
   response.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://ajax.googleapis.com http://ajax.googleapis.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none';"
   );
   next();
 });
 
-// Middleware to convert HEAD requests to GET so the router picks them up
+// Convert HEAD requests to GET so routes match, preserving request.isHead
 app.use(function(request, response, next) {
   if (request.method === 'HEAD') {
     request.method = 'GET';
@@ -127,66 +171,218 @@ app.use(function(request, response, next) {
   next();
 });
 
-// Middleware to intercept missing images and serve fallback
+// Hardened /images/:id.png middleware (prevents traversal, query/encoding/double-slash bypass, and fallback cache poisoning)
 app.use(function(request, response, next) {
-  if (request.url.indexOf('/images/') === 0) {
-    console.log("Requested image middleware: " + request.url);
-    var file = __dirname + '/static' + request.url;
-    if (fs.existsSync(file)) {
-      console.log("Image exists, passing to static handler");
-      return next();
-    } else {
-      console.log("Image missing, serving fallback codeicon.png");
-      var fallback = __dirname + '/static/codeicon.png';
-      response.writeHead(200, { 'Content-Type': 'image/png' });
-      return fs.createReadStream(fallback).pipe(response);
+  var pathname = parsePathname(request.url);
+  if (pathname === null) {
+    response.writeHead(400, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
+    if (!request.isHead) {
+      response.write('Bad request');
     }
+    response.end();
+    return;
   }
-  next();
+  if (pathname !== '/images' && pathname.indexOf('/images/') !== 0) {
+    next();
+    return;
+  }
+
+  if (request.method !== 'GET') {
+    response.writeHead(405, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Allow': 'GET, HEAD',
+      'Cache-Control': 'no-store'
+    });
+    if (!request.isHead) {
+      response.write('Method not allowed');
+    }
+    response.end();
+    return;
+  }
+
+  var match = /^\/images\/([A-Za-z0-9_-]{1,64})\.png$/.exec(pathname);
+  if (!match) {
+    response.writeHead(404, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
+    if (!request.isHead) {
+      response.write('Not found');
+    }
+    response.end();
+    return;
+  }
+
+  var key = match[1];
+  var finalPath = imageGenerator.resolveImagePath(key);
+  if (!finalPath) {
+    response.writeHead(404, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
+    if (!request.isHead) {
+      response.write('Not found');
+    }
+    response.end();
+    return;
+  }
+
+  var sendImageFile = function(filePath, extraHeaders) {
+    fs.lstat(filePath, function(statErr, stat) {
+      if (statErr || !stat.isFile()) {
+        response.writeHead(404, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        if (!request.isHead) {
+          response.write('Not found');
+        }
+        response.end();
+        return;
+      }
+      var headers = {
+        'Content-Type': 'image/png',
+        'Content-Length': stat.size
+      };
+      if (extraHeaders) {
+        var keys = Object.keys(extraHeaders);
+        for (var i = 0; i < keys.length; i++) {
+          headers[keys[i]] = extraHeaders[keys[i]];
+        }
+      }
+      response.writeHead(200, headers);
+      if (request.isHead) {
+        response.end();
+      } else {
+        var stream = fs.createReadStream(filePath);
+        stream.on('error', function() {
+          response.destroy();
+        });
+        stream.pipe(response);
+      }
+    });
+  };
+
+  var serveFallback = function() {
+    sendImageFile(fallbackImagePath, {
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+      'Pragma': 'no-cache',
+      'Expires': '0',
+      'X-Image-Fallback': '1'
+    });
+  };
+
+  imageGenerator.isValidImageFile(finalPath).then(function(valid) {
+    if (valid) {
+      sendImageFile(finalPath, {
+        'Cache-Control': 'public, max-age=86400'
+      });
+      return;
+    }
+
+    preferredStore.exists(key, function(exists) {
+      if (!exists || !imageGenerator.enabled) {
+        serveFallback();
+        return;
+      }
+      imageGenerator.ensureImage(key, { timeoutMs: 6000 }).then(function() {
+        imageGenerator.isValidImageFile(finalPath).then(function(nowValid) {
+          if (nowValid) {
+            sendImageFile(finalPath, {
+              'Cache-Control': 'public, max-age=86400'
+            });
+          } else {
+            serveFallback();
+          }
+        });
+      });
+    });
+  });
 });
 
-// First look for api calls
+// Dynamic agent docs, skill downloads, and document API routes
 app.use(connectRoute(function(router) {
+  router.get('/llms.txt', function(request, response) {
+    llmsSkill.handleLlmsTxt(request, response, config);
+  });
+  router.get('/skill.md', function(request, response) {
+    llmsSkill.handleSkillMd(request, response, config);
+  });
+  router.get('/SKILL.md', function(request, response) {
+    llmsSkill.handleSkillMd(request, response, config);
+  });
+  router.get('/skill/SKILL.md', function(request, response) {
+    llmsSkill.handleSkillMd(request, response, config);
+  });
+  router.get('/skill.tar.gz', function(request, response) {
+    llmsSkill.handleSkillTarGz(request, response, config);
+  });
+  router.get('/skill/pastebin.tar.gz', function(request, response) {
+    llmsSkill.handleSkillTarGz(request, response, config);
+  });
 
   // get raw documents
-  router.get('/raw/:id', function(request, response, next) {
-    console.log("raw");
-    return documentHandler.handleRawGet(request.params.id, response, !!config.documents[request.params.id]);
+  router.get('/raw/:id', function(request, response) {
+    return documentHandler.handleRawGet(request.params.id, response, hasStaticDoc(request.params.id));
   });
   // add documents
-  router.post('/documents', function(request, response, next) {
-    console.log("documents");
+  router.post('/documents', function(request, response) {
     return documentHandler.handlePost(request, response);
   });
   // get documents
-  router.get('/documents/:id', function(request, response, next) {
-          console.log("documents/id");
-    var skipExpire = !!config.documents[request.params.id];
-    return documentHandler.handleGet(request.params.id, response, skipExpire);
+  router.get('/documents/:id', function(request, response) {
+    var skipExpire = hasStaticDoc(request.params.id);
+    var isPreview = parsePreviewFlag(request.url);
+    return documentHandler.handleGet(request.params.id, response, skipExpire, isPreview);
   });
 }));
 
-// Otherwise, static
-app.use(serveStatic(__dirname + '/static', { 
-  maxAge: config.staticMaxAge 
+// Static assets (dotfiles ignored, index disabled so / and /index.html render dynamic metadata)
+app.use(serveStatic(staticDir, {
+  maxAge: config.staticMaxAge,
+  dotfiles: 'ignore',
+  index: false
 }));
 
-// Then we can loop back - and everything else should be a token, so route it back to /index.html
+// Catch-all route for paste keys with dynamic Open Graph / Twitter metadata
 app.use(connectRoute(function(router) {
-    console.log("connectroute");
-    
-  var serveIndexWithMetadata = function(request, response, next) {
-    console.log("id"+request.url);
-    var key = request.params.id;
-    var protocol = request.headers['x-forwarded-proto'] || 'https';
-    var host = request.headers.host || 'hackedyour.info';
+  var sendRootTemplate = function(request, response, resolvedBase) {
+    var defaultUrl = escapeHtmlAttr(resolvedBase + '/');
+    var defaultImageUrl = escapeHtmlAttr(resolvedBase + '/codeicon.png');
+    var rootHtml = indexHtmlTemplate
+      .replace(/content="\{\{TITLE\}\}"/g, function() { return 'content="HackedYour.info"'; })
+      .replace(/content="\{\{URL\}\}"/g, function() { return 'content="' + defaultUrl + '"'; })
+      .replace(/href="\{\{URL\}\}"/g, function() { return 'href="' + defaultUrl + '"'; })
+      .replace(/content="codeicon\.png"/g, function() { return 'content="' + defaultImageUrl + '"'; });
 
-    if (key && key !== 'favicon.ico' && key !== 'index.html') {
+    response.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store, max-age=0',
+      'Vary': 'Host, X-Forwarded-Proto'
+    });
+    if (!request.isHead) {
+      response.write(rootHtml);
+    }
+    response.end();
+  };
+
+  var serveIndexWithMetadata = function(request, response) {
+    var key = request.params.id;
+    var resolved = baseUrlUtil.resolveBaseUrl(request, {
+      defaultProto: 'https',
+      port: config.port
+    });
+    var resolvedBase = resolved.baseUrl;
+
+    if (key && key !== 'favicon.ico' && key !== 'index.html' && DocumentHandler.KEY_RE.test(key)) {
       preferredStore.get(key, function(data) {
-        var html = fs.readFileSync(__dirname + '/static/index.html', 'utf8');
-        var description = "You can modify and share this. Just press CTRL-D";
-        var title = "HackedYour.info";
-        
+        var html = indexHtmlTemplate;
+        var description = 'You can modify and share this. Just press CTRL-D';
+        var title = 'HackedYour.info';
+
         if (data && typeof data === 'string') {
           var sampleSlice = data.length > 32768 ? data.substring(0, 32768) : data;
           var fm = markdown.parseFrontMatter(sampleSlice);
@@ -199,7 +395,7 @@ app.use(connectRoute(function(router) {
           if (fmTitle) {
             title = fmTitle;
             if (title.length > 70) {
-              title = title.substring(0, 67).trim() + "...";
+              title = title.substring(0, 67).trim() + '...';
             }
           } else {
             var lines = bodyForMeta.split(/\r?\n/);
@@ -216,7 +412,7 @@ app.use(connectRoute(function(router) {
               if (headingMatch) {
                 title = headingMatch[1].replace(/<[^>]*>?/gm, '').replace(/[`*_~]/g, '').trim();
                 if (title.length > 70) {
-                  title = title.substring(0, 67).trim() + "...";
+                  title = title.substring(0, 67).trim() + '...';
                 }
                 break;
               }
@@ -236,20 +432,20 @@ app.use(connectRoute(function(router) {
           }
 
           var rawDescSource = fmDesc || bodyForMeta;
-          var text = rawDescSource.replace(/<[^>]*>?/gm, '').replace(/(\r\n|\n|\r)/gm, " ").replace(/\s+/g, " ").trim();
+          var text = rawDescSource.replace(/<[^>]*>?/gm, '').replace(/(\r\n|\n|\r)/gm, ' ').replace(/\s+/g, ' ').trim();
           if (text.length > 200) {
-            description = text.substring(0, 197).trim() + "...";
+            description = text.substring(0, 197).trim() + '...';
           } else if (text) {
             description = text;
           }
         }
-        
+
         var safeKey = encodeURIComponent(key);
-        var absoluteImageUrl = escapeHtmlAttr(protocol + '://' + host + '/images/' + safeKey + '.png');
-        var absolutePageUrl = escapeHtmlAttr(protocol + '://' + host + '/' + safeKey);
+        var absoluteImageUrl = escapeHtmlAttr(resolvedBase + '/images/' + safeKey + '.png');
+        var absolutePageUrl = escapeHtmlAttr(resolvedBase + '/' + safeKey);
         var safeDescription = escapeHtmlAttr(description);
-        var safeTitle = escapeHtmlAttr(title !== "HackedYour.info" ? title + " - HackedYour.info" : "HackedYour.info - " + key);
-        
+        var safeTitle = escapeHtmlAttr(title !== 'HackedYour.info' ? title + ' - HackedYour.info' : 'HackedYour.info - ' + key);
+
         html = html.replace(/<title itemprop="name">[^<]*<\/title>/, function() {
           return '<title itemprop="name">' + safeTitle + '</title>';
         });
@@ -267,9 +463,13 @@ app.use(connectRoute(function(router) {
         html = html.replace(/content="You can modify and share this\. Just press CTRL-D"/g, function() {
           return 'content="' + safeDescription + '"';
         });
-        
-        response.writeHead(200, { 'Content-Type': 'text/html' });
-        if (request.method !== 'HEAD') {
+
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store, max-age=0',
+          'Vary': 'Host, X-Forwarded-Proto'
+        });
+        if (!request.isHead) {
           response.write(html);
         }
         response.end();
@@ -277,27 +477,88 @@ app.use(connectRoute(function(router) {
       return;
     }
 
-    var defaultUrl = escapeHtmlAttr(protocol + '://' + host + '/');
-    var defaultImageUrl = escapeHtmlAttr(protocol + '://' + host + '/codeicon.png');
-    var rootHtml = fs.readFileSync(__dirname + '/static/index.html', 'utf8')
-      .replace(/content="\{\{TITLE\}\}"/g, 'content="HackedYour.info"')
-      .replace(/content="\{\{URL\}\}"/g, 'content="' + defaultUrl + '"')
-      .replace(/href="\{\{URL\}\}"/g, 'href="' + defaultUrl + '"')
-      .replace(/content="codeicon\.png"/g, 'content="' + defaultImageUrl + '"');
-
-    response.writeHead(200, { 'Content-Type': 'text/html' });
-    if (request.method !== 'HEAD') {
-      response.write(rootHtml);
-    }
-    response.end();
+    sendRootTemplate(request, response, resolvedBase);
   };
 
+  router.get('/', function(request, response) {
+    var resolved = baseUrlUtil.resolveBaseUrl(request, {
+      defaultProto: 'https',
+      port: config.port
+    });
+    sendRootTemplate(request, response, resolved.baseUrl);
+  });
+  router.get('/index.html', function(request, response) {
+    var resolved = baseUrlUtil.resolveBaseUrl(request, {
+      defaultProto: 'https',
+      port: config.port
+    });
+    sendRootTemplate(request, response, resolved.baseUrl);
+  });
   router.get('/:id', serveIndexWithMetadata);
   if (typeof router.head === 'function') {
     router.head('/:id', serveIndexWithMetadata);
   }
 }));
-app.use(serveStatic(__dirname + '/static', { maxAge: config.staticMaxAge }));
-app.listen(config.port, config.host);
 
-winston.info('Done! Listening on ' + config.host + ':' + config.port);
+var loadStaticDocuments = function(done) {
+  var docKeys = Object.keys(config.documents || {});
+  var loaded = [];
+  if (docKeys.length === 0) {
+    done(loaded);
+    return;
+  }
+  var remaining = docKeys.length;
+  var finishOne = function() {
+    remaining -= 1;
+    if (remaining === 0) {
+      done(loaded);
+    }
+  };
+  docKeys.forEach(function(docName) {
+    var docPath = config.documents[docName];
+    var content = fs.readFileSync(path.resolve(__dirname, docPath), 'utf8');
+    winston.info('Loading static document: ' + docName + ' ==> ' + docPath);
+    if (!content) {
+      winston.warn('Failed to load static document: ' + docName + ' ==> ' + docPath);
+      finishOne();
+      return;
+    }
+    preferredStore.set(docName, content, function(ok) {
+      if (ok) {
+        loaded.push(docName);
+      } else {
+        winston.warn('Failed to persist static document: ' + docName);
+      }
+      finishOne();
+    }, true);
+  });
+};
+
+var server = http.createServer(app);
+loadStaticDocuments(function(loadedDocs) {
+  server.listen(config.port, config.host, function() {
+    winston.info('Done! Listening on ' + config.host + ':' + config.port);
+    if (imageGenerator.enabled) {
+      for (var ld = 0; ld < loadedDocs.length; ld++) {
+        imageGenerator.enqueue(loadedDocs[ld]);
+      }
+    }
+  });
+});
+
+var shutdown = function(signal) {
+  winston.info('Received ' + signal + ', shutting down gracefully...');
+  imageGenerator.shutdown();
+  var forceTimer = setTimeout(function() {
+    process.exit(0);
+  }, 5000);
+  if (typeof forceTimer.unref === 'function') {
+    forceTimer.unref();
+  }
+  server.close(function() {
+    process.exit(0);
+  });
+};
+
+process.on('SIGTERM', function() { shutdown('SIGTERM'); });
+process.on('SIGINT', function() { shutdown('SIGINT'); });

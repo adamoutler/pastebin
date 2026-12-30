@@ -2,3 +2,9 @@ User-agent: *
 Disallow: /*
 Allow: /?okparam=
 Allow: /$
+Allow: /llms.txt$
+Allow: /skill.md$
+Allow: /SKILL.md$
+Allow: /skill/SKILL.md$
+Allow: /skill.tar.gz$
+Allow: /skill/pastebin.tar.gz$

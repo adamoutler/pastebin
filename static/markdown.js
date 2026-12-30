@@ -843,7 +843,9 @@
     return box;
   }
 
-  function renderMarkdown(text, containerEl, isNested) {
+  var MAX_BLOCKQUOTE_DEPTH = 8;
+
+  function renderMarkdown(text, containerEl, quoteDepth) {
     if (!containerEl) {
       return;
     }
@@ -853,10 +855,11 @@
       return;
     }
 
+    var depth = typeof quoteDepth === 'number' ? quoteDepth : (quoteDepth ? 1 : 0);
     var safeInput = text.length > 524288 ? text.substring(0, 524288) : text;
     var fragment = document.createDocumentFragment();
 
-    if (!isNested) {
+    if (depth === 0) {
       var fm = parseFrontMatter(safeInput);
       if (fm.hasFrontMatter) {
         fragment.appendChild(renderFrontMatterNode(fm));
@@ -988,7 +991,14 @@
           i++;
         }
         var bqEl = createSafeElement('blockquote', 'md-blockquote');
-        renderMarkdown(quoteLines.join('\n'), bqEl, true);
+        var innerQuote = quoteLines.join('\n');
+        if (depth >= MAX_BLOCKQUOTE_DEPTH) {
+          var literalP = createSafeElement('p', 'md-p');
+          literalP.textContent = innerQuote;
+          bqEl.appendChild(literalP);
+        } else {
+          renderMarkdown(innerQuote, bqEl, depth + 1);
+        }
         fragment.appendChild(bqEl);
         continue;
       }

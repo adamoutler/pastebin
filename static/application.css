@@ -497,3 +497,35 @@ pre .line::before{
 	word-break:break-word;
 	white-space:pre-wrap
 }
+
+/* Bounded viewport mode for automated social preview capture (?preview=1) */
+html.preview-mode,
+html.preview-mode body{
+	width:800px;
+	height:484px;
+	max-height:484px;
+	overflow:hidden!important;
+	box-sizing:border-box
+}
+
+html.preview-mode #content,
+html.preview-mode #code,
+html.preview-mode #markdown{
+	height:100%;
+	overflow:hidden!important;
+	padding-bottom:0
+}
+
+html.preview-mode #tools,
+html.preview-mode #write-bar,
+html.preview-mode #md-raw-btn{
+	display:none!important
+}
+
+html.preview-mode #markdown.has-raw-btn > :first-child{
+	padding-right:0
+}
+
+html.preview-mode #markdown.has-raw-btn > .md-frontmatter:first-child{
+	margin-right:0
+}

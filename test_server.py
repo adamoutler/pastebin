@@ -1,17 +1,27 @@
+import io
+import os
 import subprocess
+import tarfile
+import tempfile
 import time
-import requests
 import pytest
+import requests
 
 PORT = 7777
 BASE_URL = f"http://localhost:{PORT}"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+TEST_IMAGES_DIR = None
+
 
 @pytest.fixture(scope="module", autouse=True)
 def server():
-    # Start the pastebin server
-    proc = subprocess.Popen(["node", "server.js"])
-    
-    # Wait for the server to start
+    global TEST_IMAGES_DIR
+    TEST_IMAGES_DIR = tempfile.mkdtemp(prefix="pastebin-pytest-images-")
+    env = os.environ.copy()
+    env["DISABLE_IMAGE_GEN"] = "1"
+    env["IMAGES_DIR"] = TEST_IMAGES_DIR
+    proc = subprocess.Popen(["node", "server.js"], env=env)
+
     started = False
     for _ in range(20):
         try:
@@ -21,20 +31,28 @@ def server():
                 break
         except requests.exceptions.RequestException:
             time.sleep(0.5)
-            
+
     if not started:
         proc.terminate()
         pytest.fail("Server did not start in time")
-            
+
     yield
     proc.terminate()
     proc.wait()
+    import shutil
+    shutil.rmtree(TEST_IMAGES_DIR, ignore_errors=True)
+
 
 def test_homepage_and_security_headers():
     r = requests.get(BASE_URL)
     assert r.status_code == 200
     assert "<html" in r.text.lower()
     assert "markdown.min.js" in r.text
+    assert "activate-power-mode.min.js" in r.text
+    assert "application.min.js" in r.text
+    assert "ajax.googleapis.com" not in r.text
+    assert "{{URL}}" not in r.text
+    assert "{{TITLE}}" not in r.text
     assert 'id="mode-bar"' not in r.text
     assert 'id="write-bar"' in r.text
     assert 'id="markdown"' in r.text
@@ -43,25 +61,91 @@ def test_homepage_and_security_headers():
     assert r.headers.get("X-Content-Type-Options") == "nosniff"
     assert r.headers.get("Referrer-Policy") == "no-referrer"
     assert r.headers.get("X-Frame-Options") == "DENY"
-    assert "default-src 'self'" in r.headers.get("Content-Security-Policy", "")
+    csp = r.headers.get("Content-Security-Policy", "")
+    assert "default-src 'self'" in csp
+    assert "script-src 'self'" in csp
+    assert "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0]
+    assert "ajax.googleapis.com" not in csp
+    assert "form-action 'self'" in csp
+
 
 def test_add_and_retrieve_document():
-    # POST to /documents
     payload = "This is a secure test document for pytest."
     r = requests.post(f"{BASE_URL}/documents", data=payload)
     assert r.status_code == 200
     data = r.json()
     assert "key" in data, "Response should have a key"
-    
+
     key = data["key"]
-    
-    # GET /raw/{key}
     r2 = requests.get(f"{BASE_URL}/raw/{key}")
     assert r2.status_code == 200
+    assert "text/plain" in r2.headers.get("Content-Type", "")
+    assert "charset=utf-8" in r2.headers.get("Content-Type", "").lower()
     assert r2.text == payload
 
+
+def test_empty_oversized_and_utf8_posts():
+    # Empty body -> 400
+    r_empty = requests.post(f"{BASE_URL}/documents", data=b"")
+    assert r_empty.status_code == 400
+    assert "message" in r_empty.json()
+
+    # Oversized body (> 5,000,000 bytes) -> 413 without crashing server
+    oversized = b"A" * 5000100
+    try:
+        r_big = requests.post(f"{BASE_URL}/documents", data=oversized, timeout=10)
+        assert r_big.status_code == 413
+        assert "message" in r_big.json()
+    except requests.exceptions.ConnectionError:
+        pytest.fail("Server crashed or reset connection before sending 413 response")
+
+    # Server must still be alive and healthy after oversized upload
+    r_health = requests.get(BASE_URL, timeout=5)
+    assert r_health.status_code == 200
+
+    # Multi-byte UTF-8 emojis and CJK text
+    utf8_payload = "Unicode check: 日本語テスト 🔐🚀✅\nLine 2: café naïve résumé"
+    r_utf8 = requests.post(
+        f"{BASE_URL}/documents",
+        data=utf8_payload.encode("utf-8"),
+        headers={"Content-Type": "text/plain; charset=utf-8"},
+    )
+    assert r_utf8.status_code == 200
+    utf8_key = r_utf8.json()["key"]
+    r_raw = requests.get(f"{BASE_URL}/raw/{utf8_key}")
+    assert r_raw.status_code == 200
+    assert r_raw.content.decode("utf-8") == utf8_payload
+
+
+def test_preview_endpoint_truncation_and_markdown_flag():
+    lines = [
+        "# Preview Heading",
+        "",
+        "## Overview",
+        "",
+        "Intro **paragraph** with `inline code` and a list:",
+        "",
+        "- First item",
+        "- Second item",
+        "",
+    ]
+    lines.extend([f"- Line {i}: **item** " + ("x" * 90) for i in range(1, 201)])
+    payload = "\n".join(lines)
+    r = requests.post(f"{BASE_URL}/documents", data=payload.encode("utf-8"))
+    assert r.status_code == 200
+    key = r.json()["key"]
+
+    rp = requests.get(f"{BASE_URL}/documents/{key}?preview=1")
+    assert rp.status_code == 200
+    body = rp.json()
+    assert body["key"] == key
+    assert body["isMarkdown"] is True
+    assert body["truncated"] is True
+    assert len(body["data"]) <= 8192
+    assert len(body["data"].split("\n")) <= 80
+
+
 def test_social_metadata_tags_and_title_extraction():
-    # POST a markdown document with a clear header
     payload = "# Custom Project Announcement\n\nDetailed release notes and architecture overview."
     r = requests.post(f"{BASE_URL}/documents", data=payload)
     assert r.status_code == 200
@@ -71,9 +155,7 @@ def test_social_metadata_tags_and_title_extraction():
     assert html_res.status_code == 200
     text = html_res.text
 
-    # Title extraction
     assert "Custom Project Announcement - HackedYour.info" in text
-    # Open Graph & Facebook / LinkedIn tags
     assert '<meta property="og:type" content="article">' in text
     assert '<meta property="og:site_name" content="HackedYour.info">' in text
     assert f'<meta property="og:url" content="https://localhost:7777/{key}">' in text
@@ -81,14 +163,13 @@ def test_social_metadata_tags_and_title_extraction():
     assert '<meta property="og:image:width" content="780">' in text
     assert '<meta property="og:image:height" content="600">' in text
     assert '<meta property="og:image:type" content="image/png">' in text
-    # Twitter / X tags
     assert '<meta name="twitter:card" content="summary_large_image">' in text
     assert '<meta name="twitter:site" content="@adamoutler">' in text
     assert '<meta name="twitter:creator" content="@adamoutler">' in text
     assert f'<meta name="twitter:image" content="https://localhost:7777/images/{key}.png">' in text
 
+
 def test_meta_tag_injection_prevention():
-    # Attempt $' replacement pattern and attribute breakout in paste description
     hostile_paste = "# Markdown Title\n\n$'\" onload=\"alert(1)\"><script>alert(1)</script>"
     r = requests.post(f"{BASE_URL}/documents", data=hostile_paste)
     assert r.status_code == 200
@@ -96,20 +177,19 @@ def test_meta_tag_injection_prevention():
 
     html_res = requests.get(f"{BASE_URL}/{key}")
     assert html_res.status_code == 200
-    # Ensure unescaped <script>alert(1)</script> was not injected into the HTML page
     assert "<script>alert(1)</script>" not in html_res.text
     assert "&quot;" in html_res.text
 
+
 def test_front_matter_seo_extraction_and_xss_resistance():
-    # YAML front matter title & description extraction + XSS/replacement breakout prevention
     payload = (
-        '---\n'
-        '# yaml comment that must not become og:title\n'
+        "---\n"
+        "# yaml comment that must not become og:title\n"
         'title: "Front Matter Release Plan"\n'
         'description: "Clean summary extracted from front matter metadata."\n'
-        '---\n\n'
-        '# Body Heading\n\n'
-        'Body paragraph content.'
+        "---\n\n"
+        "# Body Heading\n\n"
+        "Body paragraph content."
     )
     r = requests.post(f"{BASE_URL}/documents", data=payload)
     assert r.status_code == 200
@@ -121,13 +201,12 @@ def test_front_matter_seo_extraction_and_xss_resistance():
     assert "Clean summary extracted from front matter metadata." in html_res.text
     assert "yaml comment that must not become" not in html_res.text
 
-    # Hostile front matter attribute breakout & $' replacement injection
     hostile_fm = (
-        '---\n'
+        "---\n"
         'title: \'" onload="alert(1)" $\'\' <script>alert(1)</script>\'\n'
         'description: \'$$& $\'\' " onmouseover="alert(2)"><img src=x onerror=alert(2)>\'\n'
-        '---\n'
-        '# Body\n'
+        "---\n"
+        "# Body\n"
     )
     r2 = requests.post(f"{BASE_URL}/documents", data=hostile_fm)
     assert r2.status_code == 200
@@ -142,11 +221,130 @@ def test_front_matter_seo_extraction_and_xss_resistance():
     assert html_res2.text.lower().count("<head>") == 1
     assert html_res2.text.lower().count("<body>") == 1
 
+
+def test_dynamic_llms_txt_and_skill_endpoints():
+    # Domain + X-Forwarded-Proto: https
+    headers_domain = {"Host": "hackedyour.info", "X-Forwarded-Proto": "https"}
+    r_llms = requests.get(f"{BASE_URL}/llms.txt", headers=headers_domain)
+    assert r_llms.status_code == 200
+    assert "'https://hackedyour.info/documents'" in r_llms.text
+    assert "--data-binary" in r_llms.text
+    assert "no-store" in r_llms.headers.get("Cache-Control", "")
+    assert "Host" in r_llms.headers.get("Vary", "")
+    assert "X-Forwarded-Proto" in r_llms.headers.get("Vary", "")
+
+    for skill_path in ("/skill.md", "/SKILL.md", "/skill/SKILL.md"):
+        rs = requests.get(f"{BASE_URL}{skill_path}", headers=headers_domain)
+        assert rs.status_code == 200
+        assert "name: pastebin" in rs.text
+        assert "'https://hackedyour.info/documents'" in rs.text
+        assert "no-store" in rs.headers.get("Cache-Control", "")
+
+    # Direct IP:port without X-Forwarded-Proto
+    headers_ip = {"Host": "192.168.1.107:7777"}
+    r_ip = requests.get(f"{BASE_URL}/llms.txt", headers=headers_ip)
+    assert r_ip.status_code == 200
+    assert "'http://192.168.1.107:7777/documents'" in r_ip.text
+
+    # Spoofed X-Forwarded-Host ignored by default
+    r_spoof = requests.get(
+        f"{BASE_URL}/llms.txt",
+        headers={"Host": f"localhost:{PORT}", "X-Forwarded-Host": "evil.example"},
+    )
+    assert r_spoof.status_code == 200
+    assert f"'http://localhost:{PORT}/documents'" in r_spoof.text
+    assert "evil.example" not in r_spoof.text
+
+    # Hostile Host header falls back cleanly to placeholder
+    r_hostile = requests.get(f"{BASE_URL}/llms.txt", headers={"Host": "evil.com;id"})
+    assert r_hostile.status_code == 200
+    assert "'http://<Domain or IP>:<port>/documents'" in r_hostile.text
+    assert "evil.com;id" not in r_hostile.text
+
+    # Tarball extraction and byte-for-byte match
+    r_skill = requests.get(f"{BASE_URL}/skill.md", headers=headers_domain)
+    for tar_path in ("/skill.tar.gz", "/skill/pastebin.tar.gz"):
+        rt = requests.get(f"{BASE_URL}{tar_path}", headers=headers_domain)
+        assert rt.status_code == 200
+        assert rt.headers.get("Content-Type") == "application/gzip"
+        assert 'filename="pastebin-skill.tar.gz"' in rt.headers.get("Content-Disposition", "")
+        assert "no-store" in rt.headers.get("Cache-Control", "")
+        with tarfile.open(fileobj=io.BytesIO(rt.content), mode="r:gz") as tf:
+            members = tf.getmembers()
+            names = [m.name.rstrip("/") for m in members]
+            assert names == ["pastebin", "pastebin/SKILL.md"]
+            assert members[0].isdir()
+            assert members[1].isfile()
+            extracted = tf.extractfile(members[1]).read().decode("utf-8")
+            assert extracted == r_skill.text
+
+
+def test_head_requests_return_empty_body():
+    for path in ("/llms.txt", "/skill.md", "/skill.tar.gz", "/about"):
+        r = requests.head(f"{BASE_URL}{path}")
+        assert r.status_code == 200
+        assert len(r.content) == 0
+
+
+def test_images_routing_and_hardening():
+    # Traversal and invalid paths -> 404 (use raw HTTP socket path to preserve ..)
+    import http.client
+    for bad_path in (
+        "/images/../../config.js",
+        "/images/..%2f..%2fserver.js",
+        "/images/.tmp/x.png",
+        "/images/",
+        "/images%2f..%2fserver.js",
+        "/images//foo.png",
+    ):
+        conn = http.client.HTTPConnection("localhost", PORT, timeout=5)
+        conn.request("GET", bad_path)
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        assert resp.status == 404, f"Expected 404 for {bad_path}, got {resp.status}"
+
+    # Double-slash //images/<key>.png must still route through hardened /images/ middleware
+    conn = http.client.HTTPConnection("localhost", PORT, timeout=5)
+    conn.request("GET", "//images/validMissingKey.png")
+    resp = conn.getresponse()
+    resp.read()
+    conn.close()
+    assert resp.status == 200
+    assert resp.getheader("X-Image-Fallback") == "1"
+    assert "no-store" in (resp.getheader("Cache-Control") or "")
+
+    # Missing image returns no-store fallback with X-Image-Fallback: 1
+    r_miss = requests.get(f"{BASE_URL}/images/validMissingKey.png")
+    assert r_miss.status_code == 200
+    assert r_miss.headers.get("Content-Type") == "image/png"
+    assert "no-store" in r_miss.headers.get("Cache-Control", "")
+    assert r_miss.headers.get("X-Image-Fallback") == "1"
+    assert r_miss.content.startswith(PNG_MAGIC)
+
+    # Query-string cachebust on a real valid PNG serves the real image, not fallback
+    img_dir = TEST_IMAGES_DIR
+    os.makedirs(img_dir, exist_ok=True)
+    test_key = "pytestRealPngCheck1"
+    test_png_path = os.path.join(img_dir, f"{test_key}.png")
+    fake_png = PNG_MAGIC + b"\x00" * 64
+    try:
+        with open(test_png_path, "wb") as f:
+            f.write(fake_png)
+        r_real = requests.get(f"{BASE_URL}/images/{test_key}.png?cachebust=1")
+        assert r_real.status_code == 200
+        assert r_real.headers.get("X-Image-Fallback") is None
+        assert r_real.content == fake_png
+    finally:
+        if os.path.exists(test_png_path):
+            os.remove(test_png_path)
+
+
 def test_static_about_document():
-    # Check that static document about exists
     r = requests.get(f"{BASE_URL}/raw/about")
     assert r.status_code == 200
     assert len(r.text) > 0
+
 
 def test_markdown_security_node_suite():
     res = subprocess.run(["npm", "test"], capture_output=True, text=True)

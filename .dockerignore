@@ -1,3 +1,10 @@
 node_modules/
 .git/
 data/
+static/images/
+__pycache__/
+.pytest_cache/
+id.txt
+nohup.out
+npm-debug.log
+server.js.log

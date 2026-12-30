@@ -1,448 +1,627 @@
-///// represents the paste application
-var isValidDocKey = function(key) {
-  return typeof key === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(key);
-};
+/*
+ * Vanilla ES5 pastebin client (zero external CDN dependencies, Qt5WebKit-compatible).
+ * Uses strict DOM creation (createElement + textContent) with zero HTML-parsing sinks.
+ */
+(function(window, document) {
+  'use strict';
 
-var buildRawUrl = function(key) {
-  if (!isValidDocKey(key)) {
-    return null;
-  }
-  return '/raw/' + encodeURIComponent(key);
-};
+  var isValidDocKey = function(key) {
+    return typeof key === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(key);
+  };
 
-var haste = function() {
-  this.appName = "AdamOutler's Pastebin";
-  this.twitter = true;
-  this.$textarea = $('textarea');
-  this.$box = $('#code');
-  this.$code = $('#code code');
-  this.$markdown = $('#markdown');
-  this.$mdRawBtn = $('#md-raw-btn');
-  this.$writeBar = $('#write-bar');
-  this.$btnWriteEdit = $('#btn-write-edit');
-  this.$btnWritePreview = $('#btn-write-preview');
-  this.mode = 'writing';
-  this.subMode = 'write';
-  this.configureShortcuts();
-  this.configureButtons();
-  this.configureWriteBar();
+  var buildRawUrl = function(key) {
+    if (!isValidDocKey(key)) {
+      return null;
+    }
+    return '/raw/' + encodeURIComponent(key);
+  };
 
-  if (!this.twitter) {
-    $('#tools .twitter').hide();
-  }
-};
+  var isPreviewMode = function() {
+    var search = (window.location && window.location.search) ? window.location.search : '';
+    return /(?:^|[?&])preview=1(?:&|$)/.test(search);
+  };
 
-// Set the page title - include the appName
-haste.prototype.setTitle = function(ext) {
-  var title = ext ? this.appName + ' - ' + ext : this.appName;
-  document.title = title;
-};
+  var hasClass = function(el, cls) {
+    if (!el || !cls) {
+      return false;
+    }
+    var padded = ' ' + (el.className || '') + ' ';
+    return padded.indexOf(' ' + cls + ' ') !== -1;
+  };
 
-// Show the light key (Writing mode)
-haste.prototype.lightKey = function() {
-  this.configureKey(['new', 'save', 'markdown']);
-};
+  var addClass = function(el, cls) {
+    if (!el || !cls || hasClass(el, cls)) {
+      return;
+    }
+    el.className = el.className ? (el.className + ' ' + cls) : cls;
+  };
 
-// Show the full key (Reading mode)
-haste.prototype.fullKey = function() {
-  this.configureKey(['new', 'duplicate', 'raw', 'twitter', 'markdown']);
-};
-
-// Set the key up for certain things to be enabled
-haste.prototype.configureKey = function(enable) {
-  var $this, i = 0;
-  $('#tools .function').each(function() {
-    $this = $(this);
-    for (i = 0; i < enable.length; i++) {
-      if ($this.hasClass(enable[i])) {
-        $this.addClass('enabled');
-        return true;
+  var removeClass = function(el, cls) {
+    if (!el || !cls || !hasClass(el, cls)) {
+      return;
+    }
+    var parts = String(el.className || '').split(/\s+/);
+    var kept = [];
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] && parts[i] !== cls) {
+        kept.push(parts[i]);
       }
     }
-    $this.removeClass('enabled');
-  });
-};
+    el.className = kept.join(' ');
+  };
 
-// Update visibility and safe href of the top-right RAW button
-haste.prototype.updateRawButton = function() {
-  var rawUrl = (this.mode === 'reading' && this.subMode === 'markdown' && this.doc && this.doc.locked)
-    ? buildRawUrl(this.doc.key)
-    : null;
-  if (rawUrl) {
-    this.$mdRawBtn.attr('href', rawUrl).show();
-    this.$markdown.addClass('has-raw-btn');
-  } else {
-    this.$mdRawBtn.hide().attr('href', '#');
-    this.$markdown.removeClass('has-raw-btn');
-  }
-};
-
-// Switch between 'write' and 'preview' inside Writing Mode
-haste.prototype.setWriteSubMode = function(subMode) {
-  this.mode = 'writing';
-  this.subMode = subMode;
-  this.$writeBar.show();
-  this.updateRawButton();
-
-  if (subMode === 'preview') {
-    this.$btnWriteEdit.removeClass('active');
-    this.$btnWritePreview.addClass('active');
-    $('#tools .function.markdown').addClass('active-view');
-    var rawText = this.$textarea.val() || '';
-    if (window.haste_markdown && this.$markdown.length) {
-      window.haste_markdown.render(rawText, this.$markdown[0]);
+  var showEl = function(el) {
+    if (el) {
+      el.style.display = '';
     }
-    this.$textarea.hide();
-    this.$box.hide();
-    this.$markdown.show().focus();
-  } else {
-    this.$btnWriteEdit.addClass('active');
-    this.$btnWritePreview.removeClass('active');
-    $('#tools .function.markdown').removeClass('active-view');
-    this.$markdown.hide();
-    this.$box.hide();
-    this.$textarea.show().focus();
-  }
-};
+  };
 
-// Switch between 'markdown' and 'plain' on the normal Reading screen (no top bar)
-haste.prototype.setReadSubMode = function(subMode) {
-  this.mode = 'reading';
-  this.subMode = subMode;
-  this.$writeBar.hide();
-  this.$textarea.hide();
-  this.updateRawButton();
-
-  if (subMode === 'markdown') {
-    $('#tools .function.markdown').addClass('active-view');
-    if (window.haste_markdown && this.$markdown.length && this.doc) {
-      window.haste_markdown.render(this.doc.data || '', this.$markdown[0]);
+  var hideEl = function(el) {
+    if (el) {
+      el.style.display = 'none';
     }
-    this.$box.hide();
-    this.$markdown.show().focus();
-  } else {
-    $('#tools .function.markdown').removeClass('active-view');
-    this.$markdown.hide();
-    this.$box.show().focus();
-  }
-};
+  };
 
-// Enter Reading Mode after loading or saving a document
-haste.prototype.enterReadingMode = function(ret) {
-  var formattedCode = ret.value;
-  if (formattedCode.indexOf('<span class="line">') === -1) {
-    formattedCode = formattedCode.trim()
-      .replace(/.+/g, '<span class="line">$&</span>')
-      .replace(/^\s*[\r\n]/gm, '<span class="line"></span>\n');
-  }
-  this.$code.html(formattedCode);
-  this.setTitle(ret.key);
-  this.fullKey();
-  this.$textarea.val('').hide();
-  this.$writeBar.hide();
-
-  var mdCheck = (window.haste_markdown && this.doc && this.doc.data)
-    ? window.haste_markdown.detect(this.doc.data)
-    : { isMarkdown: false, score: 0 };
-  if (this.doc) {
-    this.doc.isMarkdown = !!mdCheck.isMarkdown;
-  }
-
-  if (mdCheck.isMarkdown) {
-    this.setReadSubMode('markdown');
-  } else {
-    this.setReadSubMode('plain');
-  }
-};
-
-// Toggle between the primary and secondary view in the current mode
-haste.prototype.toggleMarkdownView = function() {
-  if (this.doc && this.doc.locked) {
-    if (this.subMode === 'markdown') {
-      this.setReadSubMode('plain');
-    } else {
-      this.setReadSubMode('markdown');
+  var focusEl = function(el) {
+    if (el && typeof el.focus === 'function') {
+      try {
+        el.focus();
+      } catch (e) {}
     }
-  } else {
-    if (this.subMode === 'preview') {
-      this.setWriteSubMode('write');
-    } else {
-      this.setWriteSubMode('preview');
+  };
+
+  var clearEl = function(el) {
+    if (!el) {
+      return;
     }
-  }
-};
-
-// Bind Write/Preview toggle in Writing Mode only
-haste.prototype.configureWriteBar = function() {
-  var _this = this;
-
-  this.$btnWriteEdit.click(function(evt) {
-    evt.preventDefault();
-    if (!_this.doc || !_this.doc.locked) {
-      _this.setWriteSubMode('write');
+    while (el.firstChild) {
+      el.removeChild(el.firstChild);
     }
-  });
+  };
 
-  this.$btnWritePreview.click(function(evt) {
-    evt.preventDefault();
-    if (!_this.doc || !_this.doc.locked) {
-      _this.setWriteSubMode('preview');
+  var trimStr = function(s) {
+    return String(s || '').replace(/^\s+|\s+$/g, '');
+  };
+
+  var renderPlainLines = function(codeEl, text) {
+    if (!codeEl) {
+      return;
     }
-  });
-
-  this.$mdRawBtn.click(function(evt) {
-    var rawUrl = (_this.doc && _this.doc.locked) ? buildRawUrl(_this.doc.key) : null;
-    if (!rawUrl) {
-      evt.preventDefault();
-    }
-  });
-};
-
-// Remove the current document (if there is one) and set up for a new one
-haste.prototype.newDocument = function(hideHistory) {
-  this.$box.hide();
-  this.$markdown.hide();
-  this.doc = new haste_document();
-  if (!hideHistory) {
-    window.history.pushState(null, this.appName, '/');
-  }
-  this.setTitle();
-  this.lightKey();
-  this.$textarea.val(this.defaultText || '');
-  this.setWriteSubMode('write');
-};
-
-// Load a document and show it
-haste.prototype.loadDocument = function(key) {
-  if (!isValidDocKey(key)) {
-    this.newDocument();
-    return;
-  }
-  // Ask for what we want
-  var _this = this;
-  _this.doc = new haste_document();
-  _this.doc.load(key, function(ret) {
-    if (ret) {
-      _this.enterReadingMode(ret);
-    } else {
-      _this.newDocument();
-    }
-  });
-};
-
-// Duplicate the current document - only if locked
-haste.prototype.duplicateDocument = function() {
-  if (this.doc.locked) {
-    var currentData = this.doc.data;
-    this.newDocument();
-    this.$textarea.val(currentData);
-  }
-};
-
-// Lock the current document
-haste.prototype.lockDocument = function() {
-  var _this = this;
-  this.doc.save(this.$textarea.val(), function(err, ret) {
-    if (!err && ret) {
-      var file = '/' + ret.key;
-      window.history.pushState(null, _this.appName + '-' + ret.key, file);
-      _this.enterReadingMode(ret);
-    }
-  });
-};
-
-haste.prototype.configureButtons = function() {
-  var _this = this;
-  this.buttons = [
-    {
-      $where: $('#tools .save'),
-      shortcut: function(evt) {
-        return evt.ctrlKey && (evt.keyCode === 83);
-      },
-      action: function() {
-        if (_this.$textarea.val().replace(/^\s+|\s+$/g, '') !== '') {
-          _this.lockDocument();
-        }
-      }
-    },
-    {
-      $where: $('#tools .new'),
-      shortcut: function(evt) {
-        return evt.ctrlKey && evt.keyCode === 78;
-      },
-      action: function() {
-        _this.newDocument(!_this.doc.key);
-      }
-    },
-    {
-      $where: $('#tools .duplicate'),
-      shortcut: function(evt) {
-        return _this.doc.locked && evt.ctrlKey && evt.keyCode === 68;
-      },
-      action: function() {
-        _this.duplicateDocument();
-      }
-    },
-    {
-      $where: $('#tools .raw'),
-      shortcut: function(evt) {
-        return evt.ctrlKey && evt.shiftKey && evt.keyCode === 82;
-      },
-      action: function() {
-        var rawUrl = (_this.doc && _this.doc.locked) ? buildRawUrl(_this.doc.key) : null;
-        if (rawUrl) {
-          window.location.href = rawUrl;
-        }
-      }
-    },
-    {
-      $where: $('#tools .twitter'),
-      shortcut: function(evt) {
-        return _this.twitter && _this.doc.locked && evt.shiftKey && evt.ctrlKey && evt.keyCode == 84;
-      },
-      action: function() {
-        window.open('https://twitter.com/share?url=' + encodeURI(window.location.href));
-      }
-    },
-    {
-      $where: $('#tools .markdown'),
-      shortcut: function(evt) {
-        return evt.ctrlKey && evt.shiftKey && evt.keyCode === 77;
-      },
-      action: function() {
-        _this.toggleMarkdownView();
+    clearEl(codeEl);
+    var normalized = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    var lines = normalized.split('\n');
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < lines.length; i++) {
+      var span = document.createElement('span');
+      span.className = 'line';
+      span.textContent = lines[i];
+      frag.appendChild(span);
+      if (i < lines.length - 1) {
+        frag.appendChild(document.createTextNode('\n'));
       }
     }
-  ];
-  for (var i = 0; i < this.buttons.length; i++) {
-    this.configureButton(this.buttons[i]);
+    codeEl.appendChild(frag);
+  };
+
+  if (isPreviewMode() && document.documentElement) {
+    addClass(document.documentElement, 'preview-mode');
   }
-};
 
-haste.prototype.configureButton = function(options) {
-  // Handle the click action
-  options.$where.click(function(evt) {
-    evt.preventDefault();
-    if (!options.clickDisabled && $(this).hasClass('enabled')) {
-      options.action();
+  ///// represents a single document
+  var haste_document = function() {
+    this.locked = false;
+    this.isMarkdown = false;
+    this.serverIsMarkdown = null;
+  };
+
+  // Get this document from the server and lock it here
+  haste_document.prototype.load = function(key, callback) {
+    if (!isValidDocKey(key)) {
+      callback(false);
+      return;
     }
-  });
-};
-
-// Configure keyboard shortcuts for the textarea
-haste.prototype.configureShortcuts = function() {
-  var _this = this;
-  $(document.body).keydown(function(evt) {
-    var button;
-    for (var i = 0 ; i < _this.buttons.length; i++) {
-      button = _this.buttons[i];
-      if (button.shortcut && button.shortcut(evt)) {
-        evt.preventDefault();
-        button.action();
+    var _this = this;
+    var url = '/documents/' + encodeURIComponent(key) + (isPreviewMode() ? '?preview=1' : '');
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.onreadystatechange = function() {
+      if (xhr.readyState !== 4) {
         return;
       }
-    }
-  });
-};
-
-///// represents a single document
-var haste_document = function() {
-  this.locked = false;
-  this.isMarkdown = false;
-};
-
-// Escapes HTML tag characters
-haste_document.prototype.htmlEscape = function(s) {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/>/g, '&gt;')
-    .replace(/</g, '&lt;')
-    .replace(/"/g, '&quot;');
-};
-
-// Get this document from the server and lock it here
-haste_document.prototype.load = function(key, callback, lang) {
-  if (!isValidDocKey(key)) {
-    callback(false);
-    return;
-  }
-  var _this = this;
-  $.ajax('/documents/' + encodeURIComponent(key), {
-    type: 'get',
-    dataType: 'json',
-    success: function(res) {
-      _this.locked = true;
-      _this.key = key;
-      _this.data = res.data;
-      var escaped = _this.htmlEscape(res.data);
-      callback({
-        value: escaped.replace(/.+/g, '<span class="line">$&</span>').replace(/^\s*[\r\n]/gm, '<span class="line"></span>\n'),
-        key: key
-      });
-    },
-    error: function(err) {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          var res = JSON.parse(xhr.responseText);
+          _this.locked = true;
+          _this.key = key;
+          _this.data = res.data;
+          _this.serverIsMarkdown = (typeof res.isMarkdown === 'boolean') ? res.isMarkdown : null;
+          callback({
+            data: res.data,
+            key: key
+          });
+          return;
+        } catch (e) {}
+      }
       callback(false);
-    }
-  });
-};
+    };
+    xhr.send(null);
+  };
 
-// Save this document to the server and lock it here
-haste_document.prototype.save = function(data, callback) {
-  if (this.locked) {
-    return false;
-  }
-  this.data = data;
-  var _this = this;
-  $.ajax('/documents', {
-    type: 'post',
-    data: data.trim(),
-    dataType: 'json',
-    contentType: 'application/json; charset=utf-8',
-    success: function(res) {
-      _this.locked = true;
-      _this.key = res.key;
-      var escaped = _this.htmlEscape(data);
-      callback(null, {
-        value: escaped,
-        key: res.key
-      });
-    },
-    error: function(res) {
+  // Save this document to the server and lock it here
+  haste_document.prototype.save = function(data, callback) {
+    if (this.locked) {
+      return false;
+    }
+    var trimmed = trimStr(data);
+    this.data = trimmed;
+    var _this = this;
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '/documents', true);
+    xhr.setRequestHeader('Content-Type', 'text/plain; charset=utf-8');
+    xhr.onreadystatechange = function() {
+      if (xhr.readyState !== 4) {
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          var res = JSON.parse(xhr.responseText);
+          _this.locked = true;
+          _this.key = res.key;
+          callback(null, {
+            data: trimmed,
+            key: res.key
+          });
+          return;
+        } catch (e) {
+          callback({ message: 'Invalid server response.' });
+          return;
+        }
+      }
       try {
-        callback($.parseJSON(res.responseText));
+        callback(JSON.parse(xhr.responseText));
+      } catch (e) {
+        callback({ message: 'Something went wrong!' });
       }
-      catch (e) {
-        callback({message: 'Something went wrong!'});
-      }
-    }
-  });
-};
+    };
+    xhr.send(trimmed);
+    return true;
+  };
 
-///// Tab behavior in the textarea - 4 spaces per tab
-$(function() {
-  $('textarea').keydown(function(evt) {
-    if (evt.keyCode === 9) {
-      evt.preventDefault();
-      var myValue = '    ';
-      if (document.selection) {
-        this.focus();
-        var sel = document.selection.createRange();
-        sel.text = myValue;
-        this.focus();
-      } else if (this.selectionStart || this.selectionStart == '0') {
-        var startPos = this.selectionStart;
-        var endPos = this.selectionEnd;
-        var scrollTop = this.scrollTop;
-        this.value = this.value.substring(0, startPos) + myValue + this.value.substring(endPos,this.value.length);
-        this.focus();
-        this.selectionStart = startPos + myValue.length;
-        this.selectionEnd = startPos + myValue.length;
-        this.scrollTop = scrollTop;
+  ///// represents the paste application
+  var haste = function() {
+    this.appName = "AdamOutler's Pastebin";
+    this.twitter = true;
+    this.preview = isPreviewMode();
+    this.textarea = document.querySelector('textarea');
+    this.box = document.getElementById('code');
+    this.code = this.box ? this.box.querySelector('code') : null;
+    this.markdown = document.getElementById('markdown');
+    this.mdRawBtn = document.getElementById('md-raw-btn');
+    this.writeBar = document.getElementById('write-bar');
+    this.btnWriteEdit = document.getElementById('btn-write-edit');
+    this.btnWritePreview = document.getElementById('btn-write-preview');
+    this.markdownTool = document.querySelector('#tools .function.markdown');
+    this.twitterTool = document.querySelector('#tools .twitter');
+    this.mode = 'writing';
+    this.subMode = 'write';
+    this.doc = new haste_document();
+    this.configureShortcuts();
+    this.configureButtons();
+    this.configureWriteBar();
+    this.configureTextareaTab();
+
+    if (!this.twitter && this.twitterTool) {
+      hideEl(this.twitterTool);
+    }
+  };
+
+  // Set the page title - include the appName
+  haste.prototype.setTitle = function(ext) {
+    document.title = ext ? this.appName + ' - ' + ext : this.appName;
+  };
+
+  // Show the light key (Writing mode)
+  haste.prototype.lightKey = function() {
+    this.configureKey(['new', 'save', 'markdown']);
+  };
+
+  // Show the full key (Reading mode)
+  haste.prototype.fullKey = function() {
+    this.configureKey(['new', 'duplicate', 'raw', 'twitter', 'markdown']);
+  };
+
+  // Set the key up for certain things to be enabled
+  haste.prototype.configureKey = function(enable) {
+    var nodes = document.querySelectorAll('#tools .function');
+    for (var n = 0; n < nodes.length; n++) {
+      var el = nodes[n];
+      var matched = false;
+      for (var i = 0; i < enable.length; i++) {
+        if (hasClass(el, enable[i])) {
+          matched = true;
+          break;
+        }
       }
-      else {
-        this.value += myValue;
-        this.focus();
+      if (matched) {
+        addClass(el, 'enabled');
+      } else {
+        removeClass(el, 'enabled');
       }
     }
-  });
-});
+  };
+
+  // Update visibility and safe href of the top-right RAW button
+  haste.prototype.updateRawButton = function() {
+    var rawUrl = (!this.preview && this.mode === 'reading' && this.subMode === 'markdown' && this.doc && this.doc.locked)
+      ? buildRawUrl(this.doc.key)
+      : null;
+    if (this.mdRawBtn) {
+      if (rawUrl) {
+        this.mdRawBtn.setAttribute('href', rawUrl);
+        showEl(this.mdRawBtn);
+        addClass(this.markdown, 'has-raw-btn');
+      } else {
+        hideEl(this.mdRawBtn);
+        this.mdRawBtn.setAttribute('href', '#');
+        removeClass(this.markdown, 'has-raw-btn');
+      }
+    }
+  };
+
+  // Switch between 'write' and 'preview' inside Writing Mode
+  haste.prototype.setWriteSubMode = function(subMode) {
+    this.mode = 'writing';
+    this.subMode = subMode;
+    if (!this.preview) {
+      showEl(this.writeBar);
+    }
+    this.updateRawButton();
+
+    if (subMode === 'preview') {
+      removeClass(this.btnWriteEdit, 'active');
+      addClass(this.btnWritePreview, 'active');
+      addClass(this.markdownTool, 'active-view');
+      var rawText = this.textarea ? (this.textarea.value || '') : '';
+      if (window.haste_markdown && this.markdown) {
+        window.haste_markdown.render(rawText, this.markdown);
+      }
+      hideEl(this.textarea);
+      hideEl(this.box);
+      showEl(this.markdown);
+      focusEl(this.markdown);
+    } else {
+      addClass(this.btnWriteEdit, 'active');
+      removeClass(this.btnWritePreview, 'active');
+      removeClass(this.markdownTool, 'active-view');
+      hideEl(this.markdown);
+      hideEl(this.box);
+      showEl(this.textarea);
+      focusEl(this.textarea);
+    }
+  };
+
+  // Switch between 'markdown' and 'plain' on the Reading screen
+  haste.prototype.setReadSubMode = function(subMode) {
+    this.mode = 'reading';
+    this.subMode = subMode;
+    hideEl(this.writeBar);
+    hideEl(this.textarea);
+    this.updateRawButton();
+
+    if (subMode === 'markdown') {
+      addClass(this.markdownTool, 'active-view');
+      if (window.haste_markdown && this.markdown && this.doc) {
+        window.haste_markdown.render(this.doc.data || '', this.markdown);
+      }
+      hideEl(this.box);
+      showEl(this.markdown);
+      focusEl(this.markdown);
+    } else {
+      removeClass(this.markdownTool, 'active-view');
+      hideEl(this.markdown);
+      showEl(this.box);
+      focusEl(this.box);
+    }
+  };
+
+  // Enter Reading Mode after loading or saving a document
+  haste.prototype.enterReadingMode = function(ret) {
+    renderPlainLines(this.code, ret.data);
+    this.setTitle(ret.key);
+    this.fullKey();
+    if (this.textarea) {
+      this.textarea.value = '';
+      hideEl(this.textarea);
+    }
+    hideEl(this.writeBar);
+
+    var isMd = false;
+    if (this.doc && typeof this.doc.serverIsMarkdown === 'boolean') {
+      isMd = this.doc.serverIsMarkdown;
+    } else if (window.haste_markdown && this.doc && this.doc.data) {
+      isMd = !!window.haste_markdown.detect(this.doc.data).isMarkdown;
+    }
+    if (this.doc) {
+      this.doc.isMarkdown = isMd;
+    }
+
+    if (isMd) {
+      this.setReadSubMode('markdown');
+    } else {
+      this.setReadSubMode('plain');
+    }
+  };
+
+  // Toggle between primary and secondary view in the current mode
+  haste.prototype.toggleMarkdownView = function() {
+    if (this.doc && this.doc.locked) {
+      if (this.subMode === 'markdown') {
+        this.setReadSubMode('plain');
+      } else {
+        this.setReadSubMode('markdown');
+      }
+    } else {
+      if (this.subMode === 'preview') {
+        this.setWriteSubMode('write');
+      } else {
+        this.setWriteSubMode('preview');
+      }
+    }
+  };
+
+  // Bind Write/Preview toggle in Writing Mode only
+  haste.prototype.configureWriteBar = function() {
+    var _this = this;
+
+    if (this.btnWriteEdit) {
+      this.btnWriteEdit.addEventListener('click', function(evt) {
+        evt.preventDefault();
+        if (!_this.doc || !_this.doc.locked) {
+          _this.setWriteSubMode('write');
+        }
+      });
+    }
+
+    if (this.btnWritePreview) {
+      this.btnWritePreview.addEventListener('click', function(evt) {
+        evt.preventDefault();
+        if (!_this.doc || !_this.doc.locked) {
+          _this.setWriteSubMode('preview');
+        }
+      });
+    }
+
+    if (this.mdRawBtn) {
+      this.mdRawBtn.addEventListener('click', function(evt) {
+        var rawUrl = (_this.doc && _this.doc.locked) ? buildRawUrl(_this.doc.key) : null;
+        if (!rawUrl) {
+          evt.preventDefault();
+        }
+      });
+    }
+  };
+
+  // Tab behavior in the textarea - 4 spaces per tab
+  haste.prototype.configureTextareaTab = function() {
+    if (!this.textarea) {
+      return;
+    }
+    this.textarea.addEventListener('keydown', function(evt) {
+      if (evt.keyCode === 9) {
+        evt.preventDefault();
+        var myValue = '    ';
+        if (this.selectionStart || this.selectionStart === 0) {
+          var startPos = this.selectionStart;
+          var endPos = this.selectionEnd;
+          var scrollTop = this.scrollTop;
+          this.value = this.value.substring(0, startPos) + myValue + this.value.substring(endPos, this.value.length);
+          focusEl(this);
+          this.selectionStart = startPos + myValue.length;
+          this.selectionEnd = startPos + myValue.length;
+          this.scrollTop = scrollTop;
+        } else {
+          this.value += myValue;
+          focusEl(this);
+        }
+      }
+    });
+  };
+
+  // Remove the current document (if there is one) and set up for a new one
+  haste.prototype.newDocument = function(hideHistory) {
+    hideEl(this.box);
+    hideEl(this.markdown);
+    this.doc = new haste_document();
+    if (!hideHistory && window.history && typeof window.history.pushState === 'function') {
+      window.history.pushState(null, this.appName, '/');
+    }
+    this.setTitle();
+    this.lightKey();
+    if (this.textarea) {
+      this.textarea.value = this.defaultText || '';
+    }
+    this.setWriteSubMode('write');
+  };
+
+  // Load a document and show it
+  haste.prototype.loadDocument = function(key) {
+    if (!isValidDocKey(key)) {
+      this.newDocument();
+      return;
+    }
+    var _this = this;
+    _this.doc = new haste_document();
+    _this.doc.load(key, function(ret) {
+      if (ret) {
+        _this.enterReadingMode(ret);
+      } else {
+        _this.newDocument();
+      }
+    });
+  };
+
+  // Duplicate the current document - only if locked
+  haste.prototype.duplicateDocument = function() {
+    if (this.doc && this.doc.locked) {
+      var currentData = this.doc.data;
+      this.newDocument();
+      if (this.textarea) {
+        this.textarea.value = currentData;
+      }
+    }
+  };
+
+  // Lock the current document
+  haste.prototype.lockDocument = function() {
+    var _this = this;
+    if (!this.textarea) {
+      return;
+    }
+    this.doc.save(this.textarea.value, function(err, ret) {
+      if (!err && ret) {
+        if (window.history && typeof window.history.pushState === 'function') {
+          window.history.pushState(null, _this.appName + ' - ' + ret.key, '/' + ret.key);
+        }
+        _this.enterReadingMode(ret);
+      }
+    });
+  };
+
+  haste.prototype.configureButtons = function() {
+    var _this = this;
+    this.buttons = [
+      {
+        el: document.querySelector('#tools .save'),
+        shortcut: function(evt) {
+          return evt.ctrlKey && (evt.keyCode === 83);
+        },
+        action: function() {
+          if (_this.textarea && trimStr(_this.textarea.value) !== '') {
+            _this.lockDocument();
+          }
+        }
+      },
+      {
+        el: document.querySelector('#tools .new'),
+        shortcut: function(evt) {
+          return evt.ctrlKey && evt.keyCode === 78;
+        },
+        action: function() {
+          _this.newDocument(!(_this.doc && _this.doc.key));
+        }
+      },
+      {
+        el: document.querySelector('#tools .duplicate'),
+        shortcut: function(evt) {
+          return _this.doc && _this.doc.locked && evt.ctrlKey && evt.keyCode === 68;
+        },
+        action: function() {
+          _this.duplicateDocument();
+        }
+      },
+      {
+        el: document.querySelector('#tools .raw'),
+        shortcut: function(evt) {
+          return evt.ctrlKey && evt.shiftKey && evt.keyCode === 82;
+        },
+        action: function() {
+          var rawUrl = (_this.doc && _this.doc.locked) ? buildRawUrl(_this.doc.key) : null;
+          if (rawUrl) {
+            window.location.href = rawUrl;
+          }
+        }
+      },
+      {
+        el: document.querySelector('#tools .twitter'),
+        shortcut: function(evt) {
+          return _this.twitter && _this.doc && _this.doc.locked && evt.shiftKey && evt.ctrlKey && evt.keyCode === 84;
+        },
+        action: function() {
+          window.open(
+            'https://twitter.com/share?url=' + encodeURIComponent(window.location.href),
+            '_blank',
+            'noopener,noreferrer'
+          );
+        }
+      },
+      {
+        el: document.querySelector('#tools .markdown'),
+        shortcut: function(evt) {
+          return evt.ctrlKey && evt.shiftKey && evt.keyCode === 77;
+        },
+        action: function() {
+          _this.toggleMarkdownView();
+        }
+      }
+    ];
+    for (var i = 0; i < this.buttons.length; i++) {
+      this.configureButton(this.buttons[i]);
+    }
+  };
+
+  haste.prototype.configureButton = function(options) {
+    if (!options.el) {
+      return;
+    }
+    options.el.addEventListener('click', function(evt) {
+      evt.preventDefault();
+      if (!options.clickDisabled && hasClass(options.el, 'enabled')) {
+        options.action();
+      }
+    });
+  };
+
+  // Configure keyboard shortcuts for the body
+  haste.prototype.configureShortcuts = function() {
+    var _this = this;
+    document.body.addEventListener('keydown', function(evt) {
+      for (var i = 0; i < _this.buttons.length; i++) {
+        var button = _this.buttons[i];
+        if (button.shortcut && button.shortcut(evt)) {
+          evt.preventDefault();
+          button.action();
+          return;
+        }
+      }
+    });
+  };
+
+  var boot = function() {
+    var app = new haste();
+    window.app = app;
+
+    var handlePop = function(evt) {
+      var target = (evt && evt.target) ? evt.target : window;
+      var path = (target.location && target.location.pathname) ? target.location.pathname : '/';
+      if (path === '/') {
+        app.newDocument(true);
+      } else {
+        app.loadDocument(path.substring(1, path.length));
+      }
+    };
+
+    setTimeout(function() {
+      window.onpopstate = function(evt) {
+        try {
+          handlePop(evt);
+        } catch (err) {}
+      };
+    }, 1000);
+
+    handlePop({ target: window });
+
+    if (!isPreviewMode() && window.POWERMODE) {
+      window.POWERMODE.colorful = true;
+      document.body.addEventListener('input', window.POWERMODE);
+    }
+  };
+
+  window.haste = haste;
+  window.haste_document = haste_document;
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})(window, document);

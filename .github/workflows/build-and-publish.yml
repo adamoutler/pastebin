@@ -24,16 +24,109 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-      - name: Run Tests
+      - name: Install dependencies
         run: |
-          if jq -e '.scripts.test' package.json > /dev/null; then
-            npm test
-          else
-            echo "No test script found in package.json. Skipping tests."
-          fi
+          npm ci
+          pip install pytest requests
+
+      - name: Run Unit & Integration Tests
+        run: |
+          npm test
+          pytest -v test_server.py
+
+      - name: Docker Smoke Test (tini, 780x600 preview on 100KB Markdown, zero Xvfb zombies)
+        run: |
+          set -euo pipefail
+          cleanup() { docker rm -f pastebin-smoke-test >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+
+          docker build -t pastebin-smoke .
+          docker run -d --name pastebin-smoke-test -p 127.0.0.1:17777:7777 pastebin-smoke
+
+          python3 - <<'PY'
+          import io, struct, tarfile, time, requests
+
+          base = "http://127.0.0.1:17777"
+          for _ in range(30):
+              try:
+                  if requests.get(base, timeout=2).status_code == 200:
+                      break
+              except requests.RequestException:
+                  time.sleep(0.5)
+          else:
+              raise SystemExit("Container failed to start")
+
+          # Dynamic llms.txt & skill checks
+          assert "'https://hackedyour.info/documents'" in requests.get(
+              f"{base}/llms.txt",
+              headers={"Host": "hackedyour.info", "X-Forwarded-Proto": "https"},
+              timeout=5,
+          ).text
+          tar_bytes = requests.get(f"{base}/skill.tar.gz", timeout=5).content
+          with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
+              assert [m.name.rstrip("/") for m in tf.getmembers()] == ["pastebin", "pastebin/SKILL.md"]
+
+          def verify_png(key, min_bytes=0):
+              for _ in range(25):
+                  r = requests.get(f"{base}/images/{key}.png", timeout=15)
+                  if r.status_code == 200 and r.headers.get("X-Image-Fallback") is None:
+                      data = r.content
+                      assert data[:8] == b"\x89PNG\r\n\x1a\n", f"Invalid PNG header for {key}"
+                      assert len(data) < 500_000, f"PNG too large ({len(data)} bytes) for {key}"
+                      assert len(data) > min_bytes, f"PNG unexpectedly small/blank ({len(data)} bytes) for {key}"
+                      w, h = struct.unpack(">II", data[16:24])
+                      assert (w, h) == (780, 600), f"Expected 780x600 for {key}, got {w}x{h}"
+                      print(f"Verified {key}.png: {w}x{h}, {len(data)} bytes")
+                      return data
+                  time.sleep(1)
+              raise SystemExit(f"Timed out waiting for real preview image for {key}")
+
+          about_png = verify_png("about", min_bytes=25_000)
+
+          big_md = "# Large Smoke Test Document\n\n## Section Overview\n\n" + "\n".join(
+              [f"Line {i}: **Markdown** content " + ("word " * 16) for i in range(1, 1100)]
+          )
+          assert len(big_md) > 100_000
+          rp_big = requests.post(f"{base}/documents", data=big_md.encode("utf-8"), timeout=10)
+          assert rp_big.status_code == 200
+          big_md_png = verify_png(rp_big.json()["key"], min_bytes=25_000)
+
+          plain = "function helloWorld() {\n  console.log('line 1');\n  return 42;\n}\n"
+          rp_plain = requests.post(f"{base}/documents", data=plain.encode("utf-8"), timeout=10)
+          assert rp_plain.status_code == 200
+          plain_png = verify_png(rp_plain.json()["key"])
+
+          assert len({about_png, big_md_png, plain_png}) == 3, "Preview PNGs must be pairwise distinct (not blank renders)"
+          print("All 3 preview PNGs verified non-blank and pairwise distinct.")
+          PY
+
+          # Verify PID 1 is tini and zero defunct Xvfb zombies exist (no procps dependency)
+          PID1=$(docker exec pastebin-smoke-test cat /proc/1/comm)
+          echo "Container PID 1: $PID1"
+          test "$PID1" = "tini"
+
+          docker exec pastebin-smoke-test node -e '
+            const fs = require("fs");
+            const zombies = [];
+            for (const entry of fs.readdirSync("/proc")) {
+              if (!/^\d+$/.test(entry)) continue;
+              try {
+                const stat = fs.readFileSync("/proc/" + entry + "/stat", "utf8");
+                const m = /^\d+ \(([^)]+)\) (\S)/.exec(stat);
+                if (m && m[2] === "Z" && /xvfb/i.test(m[1])) zombies.push(m[1]);
+              } catch (e) {}
+            }
+            if (zombies.length) {
+              console.error("Defunct Xvfb zombies found:", zombies);
+              process.exit(1);
+            }
+            console.log("Zero defunct Xvfb zombies verified.");
+          '
 
       - name: Extract package version
         id: pkg-version
