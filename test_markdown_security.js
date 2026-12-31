@@ -614,8 +614,14 @@ var igSource = fs.readFileSync('./lib/image_generator.js', 'utf8');
 var mpSource = fs.readFileSync('./lib/make_picture.js', 'utf8');
 assert(!/\bexec\s*\(/.test(igSource) && !/\bexec\s*\(/.test(mpSource), 'Image generator must not use shell exec()');
 assert(igSource.indexOf('shell: true') === -1 && mpSource.indexOf('shell: true') === -1, 'Image generator must not set shell: true');
-assert(igSource.indexOf('--java=off') === -1, 'cutycapt must not pass --java=off (prefix-matches --javascript in Bookworm)');
-assert(igSource.indexOf('--javascript=on') !== -1, 'cutycapt must explicitly pass --javascript=on');
+assert(igSource.indexOf('--headless') !== -1, 'image_generator.js must run Chromium headless');
+assert(igSource.indexOf('--js-flags=--jitless') !== -1, 'image_generator.js must disable V8 JIT (--js-flags=--jitless)');
+assert(igSource.indexOf('--proxy-server=http://127.0.0.1:1') !== -1, 'image_generator.js must blackhole non-loopback sockets via proxy');
+assert(igSource.indexOf('--proxy-bypass-list=<-loopback>;127.0.0.1:') !== -1, 'image_generator.js must restrict proxy bypass to 127.0.0.1:<port>');
+assert(igSource.indexOf('--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1') !== -1, 'image_generator.js must block external DNS');
+assert(igSource.indexOf('--disable-dev-shm-usage') !== -1, 'image_generator.js must disable /dev/shm usage for Docker safety');
+assert(igSource.indexOf('--user-data-dir=') !== -1, 'image_generator.js must use ephemeral per-render --user-data-dir');
+assert(igSource.indexOf('65534') !== -1, 'image_generator.js must drop root privileges to nobody (65534) for Chromium');
 
 var spawnCount = 0;
 var fakeImagesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pastebin-img-test-'));
@@ -692,7 +698,7 @@ Promise.all([
     assert(mermaidViewerSrc.indexOf('innerHTML') === -1, 'mermaid-viewer.js must not use innerHTML');
     assert(mermaidViewerSrc.indexOf('outerHTML') === -1, 'mermaid-viewer.js must not use outerHTML');
     assert(!/https?:\/\//i.test(mermaidViewerSrc), 'mermaid-viewer.js must not reference external URLs');
-    assert(appJs.indexOf('!this.preview && window.haste_mermaid') !== -1, 'application.js must bypass Mermaid in ?preview=1 mode');
+    assert(appJs.indexOf('window.haste_mermaid.enhance(this.markdown, { preview: !!this.preview })') !== -1, 'application.js must pass preview flag to Mermaid viewer');
 
     // Single fenced mermaid paste must auto-detect as Markdown
     var singleMermaidPaste = '```mermaid\npie showData\n  "Critical" : 6\n  "High" : 32\n```\n';
@@ -737,11 +743,15 @@ Promise.all([
     assert(strippedSrc.indexOf('graph TD') !== -1, 'Diagram body must remain intact');
     assert.strictEqual(({}).polluted, undefined, 'Object.prototype must not be polluted');
 
-    // Guardrail bounds
+    // Guardrail bounds (interactive + tighter preview-mode bounds)
     assert.strictEqual(mermaidViewer.checkGuardrails('graph TD\nA-->B', 0).allowed, true);
     assert.strictEqual(mermaidViewer.checkGuardrails('graph TD\nA-->B', 10).allowed, false, '11th diagram must hit MAX_DIAGRAMS');
     assert.strictEqual(mermaidViewer.checkGuardrails('A'.repeat(16001), 0).allowed, false, '>16000 chars must be rejected');
     assert.strictEqual(mermaidViewer.checkGuardrails(new Array(305).join('A-->B\n'), 0).allowed, false, '>300 lines must be rejected');
+    assert.strictEqual(mermaidViewer.checkGuardrails('graph TD\nA-->B', 1, { preview: true }).allowed, true);
+    assert.strictEqual(mermaidViewer.checkGuardrails('graph TD\nA-->B', 2, { preview: true }).allowed, false, '3rd diagram must hit PREVIEW_MAX_DIAGRAMS');
+    assert.strictEqual(mermaidViewer.checkGuardrails('A'.repeat(4001), 0, { preview: true }).allowed, false, '>4000 chars must be rejected in preview mode');
+    assert.strictEqual(mermaidViewer.checkGuardrails(new Array(85).join('A-->B\n'), 0, { preview: true }).allowed, false, '>80 lines must be rejected in preview mode');
 
     // CSS sanitizer
     var hostileCss = '@import url("https://evil.example/x.css"); .a{fill:url(https://evil.example/b.png);marker-end:url(#arrow);width:expression(alert(1));}';

@@ -30,6 +30,13 @@
   var PER_DIAGRAM_TIMEOUT_MS = 3000;
   var PASTE_BUDGET_MS = 5000;
 
+  var PREVIEW_MAX_DIAGRAMS = 2;
+  var PREVIEW_MAX_CHARS = 4000;
+  var PREVIEW_MAX_LINES = 80;
+  var PREVIEW_MAX_EDGES = 60;
+  var PREVIEW_PER_DIAGRAM_TIMEOUT_MS = 1500;
+  var PREVIEW_PASTE_BUDGET_MS = 2500;
+
   var ALLOWED_SVG_TAGS = {
     svg: true,
     g: true,
@@ -200,27 +207,32 @@
   };
 
   // Enforce per-paste diagram count, character length, and line count bounds
-  var checkGuardrails = function(src, index) {
+  var checkGuardrails = function(src, index, opts) {
     var text = String(src || '');
-    if (typeof index === 'number' && index >= MAX_DIAGRAMS) {
+    var isPreview = !!(opts && opts.preview);
+    var maxDiagrams = isPreview ? PREVIEW_MAX_DIAGRAMS : MAX_DIAGRAMS;
+    var maxChars = isPreview ? PREVIEW_MAX_CHARS : MAX_CHARS;
+    var maxLines = isPreview ? PREVIEW_MAX_LINES : MAX_LINES;
+
+    if (typeof index === 'number' && index >= maxDiagrams) {
       return {
         allowed: false,
-        reason: 'Diagram limit reached (' + MAX_DIAGRAMS + ' auto-rendered per paste)',
-        deferrable: true
+        reason: 'Diagram limit reached (' + maxDiagrams + ' auto-rendered per paste)',
+        deferrable: !isPreview
       };
     }
-    if (text.length > MAX_CHARS) {
+    if (text.length > maxChars) {
       return {
         allowed: false,
-        reason: 'Diagram exceeds size limit (' + text.length + ' / ' + MAX_CHARS + ' chars)',
+        reason: 'Diagram exceeds size limit (' + text.length + ' / ' + maxChars + ' chars)',
         deferrable: false
       };
     }
     var lines = text.split(/\r?\n/);
-    if (lines.length > MAX_LINES) {
+    if (lines.length > maxLines) {
       return {
         allowed: false,
-        reason: 'Diagram exceeds line limit (' + lines.length + ' / ' + MAX_LINES + ' lines)',
+        reason: 'Diagram exceeds line limit (' + lines.length + ' / ' + maxLines + ' lines)',
         deferrable: false
       };
     }
@@ -442,7 +454,8 @@
     return { width: w, height: h };
   };
 
-  var ensureMermaidLoaded = function(callback) {
+  var ensureMermaidLoaded = function(callback, opts) {
+    var isPreview = !!(opts && opts.preview);
     if (!window || !document || typeof window.Promise !== 'function') {
       callback(new Error('Browser does not support Mermaid'));
       return;
@@ -479,7 +492,17 @@
       if (window.mermaid && typeof window.mermaid.render === 'function') {
         if (!mermaidInitialized) {
           try {
-            window.mermaid.initialize(MERMAID_CONFIG);
+            var initCfg = MERMAID_CONFIG;
+            if (isPreview) {
+              initCfg = {};
+              var cfgKeys = Object.keys(MERMAID_CONFIG);
+              for (var ci = 0; ci < cfgKeys.length; ci++) {
+                initCfg[cfgKeys[ci]] = MERMAID_CONFIG[cfgKeys[ci]];
+              }
+              initCfg.maxTextSize = PREVIEW_MAX_CHARS;
+              initCfg.maxEdges = PREVIEW_MAX_EDGES;
+            }
+            window.mermaid.initialize(initCfg);
             mermaidInitialized = true;
           } catch (initErr) {
             loaderState = 'error';
@@ -863,21 +886,25 @@
     return ui;
   };
 
-  var setBlockFallback = function(ui, state, message, onRetry) {
+  var setBlockFallback = function(ui, state, message, onRetry, silentPreview) {
     ui.wrapper.setAttribute('data-mermaid-state', state);
     clearEl(ui.banner);
-    var msgSpan = document.createElement('span');
-    msgSpan.textContent = message;
-    ui.banner.appendChild(msgSpan);
-    if (typeof onRetry === 'function') {
-      var retryBtn = document.createElement('button');
-      retryBtn.type = 'button';
-      retryBtn.className = 'md-mermaid-btn';
-      retryBtn.textContent = 'Render anyway';
-      retryBtn.addEventListener('click', onRetry);
-      ui.banner.appendChild(retryBtn);
+    if (silentPreview) {
+      ui.banner.style.display = 'none';
+    } else {
+      var msgSpan = document.createElement('span');
+      msgSpan.textContent = message;
+      ui.banner.appendChild(msgSpan);
+      if (typeof onRetry === 'function') {
+        var retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'md-mermaid-btn';
+        retryBtn.textContent = 'Render anyway';
+        retryBtn.addEventListener('click', onRetry);
+        ui.banner.appendChild(retryBtn);
+      }
+      ui.banner.style.display = 'flex';
     }
-    ui.banner.style.display = 'flex';
     ui.btnDiagram.disabled = true;
     ui.btnCopySvg.disabled = true;
     ui.btnExpand.disabled = true;
@@ -892,7 +919,7 @@
     }
   };
 
-  var renderSingleBlock = function(mermaidLib, ui, mySeq, idx, done) {
+  var renderSingleBlock = function(mermaidLib, ui, mySeq, idx, done, isPreview) {
     if (mySeq !== renderSeq) {
       done();
       return;
@@ -900,16 +927,17 @@
     var cleanedSource = sanitizeMermaidSource(ui.source);
     var diagramId = 'mmd-' + mySeq + '-' + idx;
     var settled = false;
+    var timeoutMs = isPreview ? PREVIEW_PER_DIAGRAM_TIMEOUT_MS : PER_DIAGRAM_TIMEOUT_MS;
 
     var timer = window.setTimeout(function() {
       if (settled) return;
       settled = true;
       cleanupOrphanMermaidNode(diagramId);
       if (mySeq === renderSeq) {
-        setBlockFallback(ui, 'error', 'Mermaid render timed out (' + PER_DIAGRAM_TIMEOUT_MS + 'ms) — showing source');
+        setBlockFallback(ui, 'error', 'Mermaid render timed out (' + timeoutMs + 'ms) — showing source', null, isPreview);
       }
       done();
-    }, PER_DIAGRAM_TIMEOUT_MS);
+    }, timeoutMs);
 
     try {
       var promise = mermaidLib.render(diagramId, cleanedSource);
@@ -926,7 +954,7 @@
         // Intentionally discard result.bindFunctions to block click callbacks
         var sanitizedRoot = sanitizeSvgString(svgStr);
         if (!sanitizedRoot) {
-          setBlockFallback(ui, 'error', 'Diagram rejected by SVG sanitizer — showing source');
+          setBlockFallback(ui, 'error', 'Diagram rejected by SVG sanitizer — showing source', null, isPreview);
           done();
           return;
         }
@@ -943,7 +971,7 @@
         // Enable horizontal scrolling for wide diagrams so text stays readable
         var sz = getSvgIntrinsicSize(imported);
         var vpWidth = ui.viewport.clientWidth || 0;
-        if (sz.width > 0 && vpWidth > 0 && sz.width > vpWidth - 24) {
+        if (!isPreview && sz.width > 0 && vpWidth > 0 && sz.width > vpWidth - 24) {
           addClass(ui.viewport, 'is-wide');
         } else {
           removeClass(ui.viewport, 'is-wide');
@@ -961,7 +989,7 @@
         cleanupOrphanMermaidNode(diagramId);
         if (mySeq === renderSeq) {
           var msg = (err && err.message) ? String(err.message).split(/\r?\n/)[0].slice(0, 140) : 'Invalid Mermaid syntax';
-          setBlockFallback(ui, 'error', 'Mermaid render error: ' + msg);
+          setBlockFallback(ui, 'error', 'Mermaid render error: ' + msg, null, isPreview);
         }
         done();
       });
@@ -971,7 +999,7 @@
         window.clearTimeout(timer);
         cleanupOrphanMermaidNode(diagramId);
         if (mySeq === renderSeq) {
-          setBlockFallback(ui, 'error', 'Mermaid render error — showing source');
+          setBlockFallback(ui, 'error', 'Mermaid render error — showing source', null, isPreview);
         }
         done();
       }
@@ -983,10 +1011,11 @@
     closeModal();
   };
 
-  var enhance = function(container) {
+  var enhance = function(container, opts) {
     if (!window || !document || !container) {
       return;
     }
+    var isPreview = !!(opts && opts.preview);
     renderSeq += 1;
     var mySeq = renderSeq;
     var blocks = container.querySelectorAll('.md-mermaid-block');
@@ -1007,9 +1036,9 @@
       var codeEl = wrapper.querySelector('pre.md-fenced code');
       var source = codeEl ? (codeEl.textContent || '') : '';
       var ui = buildBlockUi(wrapper, source);
-      var guard = checkGuardrails(source, i);
+      var guard = checkGuardrails(source, i, { preview: isPreview });
       if (!guard.allowed) {
-        if (guard.deferrable) {
+        if (guard.deferrable && !isPreview) {
           (function(deferredUi, deferredIdx) {
             setBlockFallback(deferredUi, 'deferred', guard.reason, function() {
               deferredUi.banner.style.display = 'none';
@@ -1018,15 +1047,15 @@
               deferredUi.setView('diagram');
               ensureMermaidLoaded(function(loadErr, lib) {
                 if (loadErr || !lib) {
-                  setBlockFallback(deferredUi, 'error', 'Diagram renderer unavailable — showing source');
+                  setBlockFallback(deferredUi, 'error', 'Diagram renderer unavailable — showing source', null, false);
                   return;
                 }
-                renderSingleBlock(lib, deferredUi, renderSeq, deferredIdx, function() {});
-              });
-            });
+                renderSingleBlock(lib, deferredUi, renderSeq, deferredIdx, function() {}, false);
+              }, { preview: false });
+            }, false);
           })(ui, i);
         } else {
-          setBlockFallback(ui, 'deferred', guard.reason);
+          setBlockFallback(ui, 'deferred', guard.reason, null, isPreview);
         }
       } else {
         queue.push({ ui: ui, idx: i });
@@ -1043,11 +1072,12 @@
       }
       if (loadErr || !mermaidLib) {
         for (var j = 0; j < queue.length; j++) {
-          setBlockFallback(queue[j].ui, 'error', 'Diagram renderer unavailable — showing source');
+          setBlockFallback(queue[j].ui, 'error', 'Diagram renderer unavailable — showing source', null, isPreview);
         }
         return;
       }
 
+      var budgetMs = isPreview ? PREVIEW_PASTE_BUDGET_MS : PASTE_BUDGET_MS;
       var startTime = Date.now();
       var cursor = 0;
 
@@ -1055,9 +1085,9 @@
         if (mySeq !== renderSeq || cursor >= queue.length) {
           return;
         }
-        if (Date.now() - startTime > PASTE_BUDGET_MS) {
+        if (Date.now() - startTime > budgetMs) {
           for (var rem = cursor; rem < queue.length; rem++) {
-            setBlockFallback(queue[rem].ui, 'deferred', 'Render time budget exceeded — showing source');
+            setBlockFallback(queue[rem].ui, 'deferred', 'Render time budget exceeded — showing source', null, isPreview);
           }
           return;
         }
@@ -1065,11 +1095,11 @@
         cursor += 1;
         renderSingleBlock(mermaidLib, item.ui, mySeq, item.idx, function() {
           window.setTimeout(processNext, 0);
-        });
+        }, isPreview);
       };
 
       processNext();
-    });
+    }, { preview: isPreview });
   };
 
   return {
@@ -1087,7 +1117,13 @@
       MAX_CHARS: MAX_CHARS,
       MAX_LINES: MAX_LINES,
       PER_DIAGRAM_TIMEOUT_MS: PER_DIAGRAM_TIMEOUT_MS,
-      PASTE_BUDGET_MS: PASTE_BUDGET_MS
+      PASTE_BUDGET_MS: PASTE_BUDGET_MS,
+      PREVIEW_MAX_DIAGRAMS: PREVIEW_MAX_DIAGRAMS,
+      PREVIEW_MAX_CHARS: PREVIEW_MAX_CHARS,
+      PREVIEW_MAX_LINES: PREVIEW_MAX_LINES,
+      PREVIEW_MAX_EDGES: PREVIEW_MAX_EDGES,
+      PREVIEW_PER_DIAGRAM_TIMEOUT_MS: PREVIEW_PER_DIAGRAM_TIMEOUT_MS,
+      PREVIEW_PASTE_BUDGET_MS: PREVIEW_PASTE_BUDGET_MS
     }
   };
 });

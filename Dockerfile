@@ -2,12 +2,13 @@ FROM node:22-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tini \
-    xauth \
-    xvfb \
-    cutycapt \
+    chromium \
     imagemagick \
     fonts-urw-base35 \
+    fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
+
+ENV CHROMIUM_PATH=/usr/bin/chromium
 
 # Harden ImageMagick policy against remote fetches, risky coders, and resource exhaustion
 RUN printf '%s\n' \

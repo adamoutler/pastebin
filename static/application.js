@@ -288,8 +288,8 @@
       hideEl(this.textarea);
       hideEl(this.box);
       showEl(this.markdown);
-      if (!this.preview && window.haste_mermaid && this.markdown) {
-        window.haste_mermaid.enhance(this.markdown);
+      if (window.haste_mermaid && this.markdown) {
+        window.haste_mermaid.enhance(this.markdown, { preview: !!this.preview });
       }
       focusEl(this.markdown);
     } else {
@@ -321,8 +321,8 @@
       }
       hideEl(this.box);
       showEl(this.markdown);
-      if (!this.preview && window.haste_mermaid && this.markdown) {
-        window.haste_mermaid.enhance(this.markdown);
+      if (window.haste_mermaid && this.markdown) {
+        window.haste_mermaid.enhance(this.markdown, { preview: !!this.preview });
       }
       focusEl(this.markdown);
     } else {

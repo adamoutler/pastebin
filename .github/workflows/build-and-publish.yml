@@ -39,7 +39,7 @@ jobs:
           npm test
           pytest -v test_server.py
 
-      - name: Docker Smoke Test (tini, 780x600 preview on 100KB Markdown, zero Xvfb zombies)
+      - name: Docker Smoke Test (tini, 780x600 Chromium + Mermaid preview, zero zombies)
         run: |
           set -euo pipefail
           cleanup() { docker rm -f pastebin-smoke-test >/dev/null 2>&1 || true; }
@@ -140,14 +140,14 @@ jobs:
               try {
                 const stat = fs.readFileSync("/proc/" + entry + "/stat", "utf8");
                 const m = /^\d+ \(([^)]+)\) (\S)/.exec(stat);
-                if (m && m[2] === "Z" && /xvfb/i.test(m[1])) zombies.push(m[1]);
+                if (m && m[2] === "Z" && /(chromium|chrome|xvfb)/i.test(m[1])) zombies.push(m[1]);
               } catch (e) {}
             }
             if (zombies.length) {
-              console.error("Defunct Xvfb zombies found:", zombies);
+              console.error("Defunct browser/Xvfb zombies found:", zombies);
               process.exit(1);
             }
-            console.log("Zero defunct Xvfb zombies verified.");
+            console.log("Zero defunct browser/Xvfb zombies verified.");
           '
 
       - name: Extract package version

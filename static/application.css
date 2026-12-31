@@ -532,8 +532,8 @@ pre .line::before{
 html.preview-mode,
 html.preview-mode body{
 	width:800px;
-	height:484px;
-	max-height:484px;
+	height:620px;
+	max-height:620px;
 	overflow:hidden!important;
 	box-sizing:border-box
 }
@@ -544,6 +544,11 @@ html.preview-mode #markdown{
 	height:100%;
 	overflow:hidden!important;
 	padding-bottom:0
+}
+
+html.preview-mode #markdown{
+	padding-right:105px;
+	box-sizing:border-box
 }
 
 html.preview-mode #tools,
