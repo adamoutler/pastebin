@@ -389,6 +389,43 @@ def test_images_routing_and_hardening():
             os.remove(test_png_path)
 
 
+def test_vendor_mermaid_route_and_hardening():
+    import http.client
+
+    r_get = requests.get(f"{BASE_URL}/vendor/mermaid.min.js?v=7")
+    assert r_get.status_code == 200
+    assert "application/javascript" in r_get.headers.get("Content-Type", "")
+    assert "immutable" in r_get.headers.get("Cache-Control", "")
+    assert len(r_get.content) > 100_000
+
+    r_head = requests.head(f"{BASE_URL}/vendor/mermaid.min.js?v=7")
+    assert r_head.status_code == 200
+    assert "application/javascript" in r_head.headers.get("Content-Type", "")
+    assert r_head.content == b""
+
+    r_post = requests.post(f"{BASE_URL}/vendor/mermaid.min.js")
+    assert r_post.status_code == 405
+
+    for bad_path in (
+        "/vendor/",
+        "/vendor/other.js",
+        "/vendor/..%2fserver.js",
+        "/vendor/../../config.js",
+    ):
+        conn = http.client.HTTPConnection("localhost", PORT, timeout=5)
+        conn.request("GET", bad_path)
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        assert resp.status == 404, f"Expected 404 for {bad_path}, got {resp.status}"
+
+    r_idx = requests.get(f"{BASE_URL}/")
+    assert r_idx.status_code == 200
+    assert "script-src 'self'" in r_idx.headers.get("Content-Security-Policy", "")
+    assert "mermaid-viewer.min.js" in r_idx.text
+    assert "/vendor/mermaid.min.js" not in r_idx.text
+
+
 def test_static_about_document():
     r = requests.get(f"{BASE_URL}/raw/about")
     assert r.status_code == 200

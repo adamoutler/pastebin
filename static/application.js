@@ -288,8 +288,14 @@
       hideEl(this.textarea);
       hideEl(this.box);
       showEl(this.markdown);
+      if (!this.preview && window.haste_mermaid && this.markdown) {
+        window.haste_mermaid.enhance(this.markdown);
+      }
       focusEl(this.markdown);
     } else {
+      if (window.haste_mermaid) {
+        window.haste_mermaid.reset();
+      }
       addClass(this.btnWriteEdit, 'active');
       removeClass(this.btnWritePreview, 'active');
       removeClass(this.markdownTool, 'active-view');
@@ -315,8 +321,14 @@
       }
       hideEl(this.box);
       showEl(this.markdown);
+      if (!this.preview && window.haste_mermaid && this.markdown) {
+        window.haste_mermaid.enhance(this.markdown);
+      }
       focusEl(this.markdown);
     } else {
+      if (window.haste_mermaid) {
+        window.haste_mermaid.reset();
+      }
       removeClass(this.markdownTool, 'active-view');
       hideEl(this.markdown);
       showEl(this.box);
@@ -429,6 +441,9 @@
 
   // Remove the current document (if there is one) and set up for a new one
   haste.prototype.newDocument = function(hideHistory) {
+    if (window.haste_mermaid) {
+      window.haste_mermaid.reset();
+    }
     hideEl(this.box);
     hideEl(this.markdown);
     this.doc = new haste_document();
@@ -445,6 +460,9 @@
 
   // Load a document and show it
   haste.prototype.loadDocument = function(key) {
+    if (window.haste_mermaid) {
+      window.haste_mermaid.reset();
+    }
     if (!isValidDocKey(key)) {
       this.newDocument();
       return;

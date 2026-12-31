@@ -559,3 +559,296 @@ html.preview-mode #markdown.has-raw-btn > :first-child{
 html.preview-mode #markdown.has-raw-btn > .md-frontmatter:first-child{
 	margin-right:0
 }
+
+/* ==========================================================================
+   Mermaid Diagram Viewer
+   ========================================================================== */
+
+#markdown .md-mermaid-block{
+	margin:0 0 0.85em
+}
+
+#markdown .md-mermaid-toolbar{
+	display:flex;
+	flex-wrap:wrap;
+	align-items:center;
+	justify-content:space-between;
+	gap:6px;
+	background:#0a0a0a;
+	border:1px solid #1f1f1f;
+	border-bottom:0;
+	padding:4px 8px;
+	font-family:monospace;
+	font-size:12px;
+	-webkit-user-select:none;
+	user-select:none
+}
+
+#markdown .md-mermaid-toolbar-left,
+#markdown .md-mermaid-toolbar-right{
+	display:flex;
+	flex-wrap:wrap;
+	align-items:center;
+	gap:6px
+}
+
+#markdown .md-mermaid-label{
+	color:#4c6a71;
+	font-size:12px;
+	margin-right:4px
+}
+
+#markdown .md-mermaid-toggle{
+	display:inline-flex;
+	background:#050505;
+	border:1px solid #222;
+	padding:1px
+}
+
+.md-mermaid-btn{
+	background:transparent;
+	border:1px solid transparent;
+	color:#586e75;
+	cursor:pointer;
+	font-family:monospace;
+	font-size:12px;
+	line-height:1.2;
+	padding:3px 8px
+}
+
+.md-mermaid-btn:hover:not(:disabled){
+	color:#b0b8b8;
+	background:#121212;
+	border-color:#222
+}
+
+.md-mermaid-btn:focus{
+	outline:#0f0 dotted 1px;
+	outline-offset:1px
+}
+
+.md-mermaid-btn.active{
+	background:#161616;
+	border-color:#222;
+	color:#0f0
+}
+
+.md-mermaid-btn.is-copied{
+	color:#0f0;
+	border-color:#004400;
+	background:#0a180a
+}
+
+.md-mermaid-btn:disabled{
+	color:#334044;
+	cursor:default;
+	opacity:0.6
+}
+
+#markdown .md-mermaid-banner{
+	display:flex;
+	flex-wrap:wrap;
+	align-items:center;
+	justify-content:space-between;
+	gap:8px;
+	background:#140e08;
+	border:1px solid #1f1f1f;
+	border-left:2px solid #8a5a1e;
+	border-bottom:0;
+	color:#c29d6a;
+	font-size:12px;
+	padding:5px 10px;
+	-webkit-user-select:none;
+	user-select:none
+}
+
+#markdown .md-mermaid-block[data-mermaid-state="error"] .md-mermaid-banner{
+	background:#160a0a;
+	border-left-color:#8a2e2e;
+	color:#c87a7a
+}
+
+#markdown .md-mermaid-viewport{
+	background:#0c0c0c;
+	border:1px solid #1f1f1f;
+	overflow-x:auto;
+	overflow-y:hidden;
+	padding:14px 12px;
+	text-align:center;
+	-webkit-overflow-scrolling:touch
+}
+
+#markdown .md-mermaid-viewport:focus{
+	outline:#0f0 dotted 1px;
+	outline-offset:-2px
+}
+
+#markdown .md-mermaid-viewport svg{
+	display:inline-block;
+	vertical-align:middle;
+	height:auto;
+	max-width:100%;
+	font-family:monospace
+}
+
+#markdown .md-mermaid-viewport.is-wide svg{
+	max-width:none
+}
+
+#markdown .md-mermaid-status{
+	color:#586e75;
+	font-size:12px;
+	padding:18px 8px;
+	animation:md-mermaid-pulse 1.4s ease-in-out infinite
+}
+
+@keyframes md-mermaid-pulse{
+	0%,100%{ opacity:0.5 }
+	50%{ opacity:1 }
+}
+
+.md-mermaid-modal{
+	position:fixed;
+	top:0;
+	right:0;
+	bottom:0;
+	left:0;
+	z-index:50;
+	background:rgba(0,0,0,0.94);
+	display:flex;
+	flex-direction:column;
+	font-family:monospace
+}
+
+.md-mermaid-modal-bar{
+	display:flex;
+	flex-wrap:wrap;
+	align-items:center;
+	justify-content:space-between;
+	gap:8px;
+	background:#0a0a0a;
+	border-bottom:1px solid #222;
+	padding:8px 12px;
+	-webkit-user-select:none;
+	user-select:none
+}
+
+.md-mermaid-modal-title{
+	color:#839496;
+	font-size:13px;
+	font-weight:700
+}
+
+.md-mermaid-modal-controls{
+	display:flex;
+	flex-wrap:wrap;
+	align-items:center;
+	gap:6px
+}
+
+.md-mermaid-zoom-readout{
+	color:#9ea9a9;
+	font-size:12px;
+	min-width:44px;
+	text-align:center
+}
+
+.md-mermaid-close{
+	border-color:#004400;
+	color:#b8c8c8;
+	background:#0a180a
+}
+
+.md-mermaid-close:hover{
+	background:#004400;
+	border-color:#0f0;
+	color:#0f0
+}
+
+.md-mermaid-modal-stage{
+	flex:1 1 auto;
+	overflow:auto;
+	padding:24px;
+	display:flex;
+	align-items:center;
+	justify-content:center;
+	-webkit-overflow-scrolling:touch
+}
+
+.md-mermaid-modal-stage.is-pannable{
+	cursor:grab;
+	align-items:flex-start;
+	justify-content:flex-start
+}
+
+.md-mermaid-modal-stage.is-panning{
+	cursor:grabbing;
+	-webkit-user-select:none;
+	user-select:none
+}
+
+.md-mermaid-modal-canvas{
+	transform-origin:0 0
+}
+
+.md-mermaid-modal-canvas svg{
+	display:block;
+	max-width:none;
+	height:auto
+}
+
+body.md-mermaid-modal-open{
+	overflow:hidden
+}
+
+@media (prefers-reduced-motion:reduce){
+	#markdown .md-mermaid-status{
+		animation:none;
+		opacity:0.85
+	}
+}
+
+@media (max-width:600px){
+	#markdown .md-mermaid-toolbar{
+		padding:6px
+	}
+	.md-mermaid-btn{
+		min-height:30px;
+		padding:4px 8px
+	}
+	.md-mermaid-modal-stage{
+		padding:12px
+	}
+}
+
+html.preview-mode #markdown .md-mermaid-toolbar,
+html.preview-mode #markdown .md-mermaid-banner,
+html.preview-mode .md-mermaid-modal{
+	display:none!important
+}
+
+html.preview-mode #markdown .md-mermaid-viewport svg{
+	max-width:100%!important;
+	height:auto!important
+}
+
+@media print{
+	#markdown .md-mermaid-toolbar,
+	#markdown .md-mermaid-status,
+	.md-mermaid-modal{
+		display:none!important
+	}
+	#markdown .md-mermaid-block{
+		break-inside:avoid;
+		page-break-inside:avoid
+	}
+	#markdown .md-mermaid-viewport{
+		border:1px solid #ccc;
+		overflow:visible;
+		padding:8px
+	}
+	#markdown .md-mermaid-viewport svg{
+		max-width:100%!important;
+		height:auto!important
+	}
+}

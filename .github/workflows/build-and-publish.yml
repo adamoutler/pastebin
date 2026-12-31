@@ -107,13 +107,24 @@ jobs:
           assert rp_big.status_code == 200
           big_md_png = verify_png(rp_big.json()["key"], min_bytes=25_000)
 
+          # Verify self-hosted Mermaid bundle route
+          mmd_r = requests.get(f"{base}/vendor/mermaid.min.js?v=7", timeout=10)
+          assert mmd_r.status_code == 200
+          assert "application/javascript" in mmd_r.headers.get("Content-Type", "")
+          assert len(mmd_r.content) > 100_000
+
           plain = "function helloWorld() {\n  console.log('line 1');\n  return 42;\n}\n"
           rp_plain = requests.post(f"{base}/documents", data=plain.encode("utf-8"), timeout=10)
           assert rp_plain.status_code == 200
           plain_png = verify_png(rp_plain.json()["key"])
 
-          assert len({about_png, big_md_png, plain_png}) == 3, "Preview PNGs must be pairwise distinct (not blank renders)"
-          print("All 3 preview PNGs verified non-blank and pairwise distinct.")
+          mermaid_md = "# Mermaid Preview Smoke\n\n```mermaid\npie showData\n  title Findings\n  \"Critical\" : 6\n  \"High\" : 32\n```\n"
+          rp_mmd = requests.post(f"{base}/documents", data=mermaid_md.encode("utf-8"), timeout=10)
+          assert rp_mmd.status_code == 200
+          mmd_png = verify_png(rp_mmd.json()["key"])
+
+          assert len({about_png, big_md_png, plain_png, mmd_png}) == 4, "Preview PNGs must be pairwise distinct (not blank renders)"
+          print("All 4 preview PNGs (including Mermaid Markdown) verified non-blank and pairwise distinct.")
           PY
 
           # Verify PID 1 is tini and zero defunct Xvfb zombies exist (no procps dependency)

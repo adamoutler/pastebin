@@ -349,6 +349,77 @@ app.use(connectRoute(function(router) {
   });
 }));
 
+// Hardened /vendor/mermaid.min.js explicit route (immutable cache, blocks traversal/sibling probes)
+var vendorMermaidPath = path.join(staticDir, 'vendor', 'mermaid.min.js');
+app.use(function(request, response, next) {
+  var pathname = parsePathname(request.url);
+  if (pathname === null) {
+    response.writeHead(400, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
+    if (!request.isHead) {
+      response.write('Bad request');
+    }
+    response.end();
+    return;
+  }
+  if (pathname !== '/vendor' && pathname.indexOf('/vendor/') !== 0) {
+    next();
+    return;
+  }
+  if (request.method !== 'GET') {
+    response.writeHead(405, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Allow': 'GET, HEAD',
+      'Cache-Control': 'no-store'
+    });
+    if (!request.isHead) {
+      response.write('Method not allowed');
+    }
+    response.end();
+    return;
+  }
+  if (pathname !== '/vendor/mermaid.min.js') {
+    response.writeHead(404, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
+    if (!request.isHead) {
+      response.write('Not found');
+    }
+    response.end();
+    return;
+  }
+  fs.lstat(vendorMermaidPath, function(statErr, stat) {
+    if (statErr || !stat.isFile()) {
+      response.writeHead(404, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store'
+      });
+      if (!request.isHead) {
+        response.write('Not found');
+      }
+      response.end();
+      return;
+    }
+    response.writeHead(200, {
+      'Content-Type': 'application/javascript; charset=utf-8',
+      'Content-Length': stat.size,
+      'Cache-Control': 'public, max-age=31536000, immutable'
+    });
+    if (request.isHead) {
+      response.end();
+    } else {
+      var stream = fs.createReadStream(vendorMermaidPath);
+      stream.on('error', function() {
+        response.destroy();
+      });
+      stream.pipe(response);
+    }
+  });
+});
+
 // Static assets (dotfiles ignored, index disabled so / and /index.html render dynamic metadata)
 app.use(serveStatic(staticDir, {
   maxAge: config.staticMaxAge,

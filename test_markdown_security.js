@@ -7,6 +7,7 @@ var zlib = require('zlib');
 var UglifyJS = require('uglify-js');
 var CleanCSS = require('clean-css');
 var markdown = require('./static/markdown.js');
+var mermaidViewer = require('./static/mermaid-viewer.js');
 var baseUrlUtil = require('./lib/base_url.js');
 var tarGzUtil = require('./lib/tar_gz.js');
 var llmsSkill = require('./lib/llms_skill.js');
@@ -29,6 +30,7 @@ var UGLIFY_ES5_OPTIONS = {
 var ES5_NO_ARROW_FILES = {
   'application.js': true,
   'markdown.js': true,
+  'mermaid-viewer.js': true,
   'activate-power-mode.js': true
 };
 var staticDir = path.join(__dirname, 'static');
@@ -673,7 +675,142 @@ Promise.all([
     assert(appJs.indexOf('.html(') === -1, 'application.js must not contain jQuery .html() sink');
     assert(appJs.indexOf('innerHTML') === -1, 'application.js must not contain innerHTML');
 
-    console.log('All Markdown, security, base_url, tar_gz, llms_skill, key_generator, image_generator, and frontend tests PASSED!');
+    console.log('10. Testing client-side Mermaid viewer supply-chain, XSS, sanitizer & DoS guardrails...');
+    var vendorMermaidPath = path.join(staticDir, 'vendor', 'mermaid.min.js');
+    assert(fs.existsSync(vendorMermaidPath), 'Vendored static/vendor/mermaid.min.js must exist');
+    assert(!fs.existsSync(path.join(staticDir, 'mermaid.js')), 'Unminified mermaid.js must not sit in top-level static/');
+    var mermaidBundleBuf = fs.readFileSync(vendorMermaidPath);
+    var actualSha256 = crypto.createHash('sha256').update(mermaidBundleBuf).digest('hex');
+    var expectedSha256 = 'bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5';
+    assert.strictEqual(actualSha256, expectedSha256, 'static/vendor/mermaid.min.js SHA-256 mismatch');
+    var actualSri384 = 'sha384-' + crypto.createHash('sha384').update(mermaidBundleBuf).digest('base64');
+    assert.strictEqual(actualSri384, mermaidViewer.CONSTANTS.BUNDLE_SRI, 'mermaid-viewer.js BUNDLE_SRI must match vendored bundle');
+
+    assert(indexHtml.indexOf('mermaid-viewer.min.js') !== -1, 'index.html must include mermaid-viewer.min.js');
+    assert(indexHtml.indexOf('vendor/mermaid.min.js') === -1, 'index.html must NOT eagerly load vendor/mermaid.min.js');
+    var mermaidViewerSrc = fs.readFileSync('./static/mermaid-viewer.js', 'utf8');
+    assert(mermaidViewerSrc.indexOf('innerHTML') === -1, 'mermaid-viewer.js must not use innerHTML');
+    assert(mermaidViewerSrc.indexOf('outerHTML') === -1, 'mermaid-viewer.js must not use outerHTML');
+    assert(!/https?:\/\//i.test(mermaidViewerSrc), 'mermaid-viewer.js must not reference external URLs');
+    assert(appJs.indexOf('!this.preview && window.haste_mermaid') !== -1, 'application.js must bypass Mermaid in ?preview=1 mode');
+
+    // Single fenced mermaid paste must auto-detect as Markdown
+    var singleMermaidPaste = '```mermaid\npie showData\n  "Critical" : 6\n  "High" : 32\n```\n';
+    assert.strictEqual(markdown.detect(singleMermaidPaste).isMarkdown, true, 'Single fenced mermaid block must detect as Markdown');
+
+    // Hostile mermaid block rendered by markdown.js must stay 100% pure Token-to-DOM with md-mermaid-block class
+    var hostileMermaidMd = [
+      '```mermaid',
+      'graph TD',
+      '  A["<script>window.__xss=1</script>"] --> B["<img src=x onerror=alert(1)>"]',
+      '  click A "javascript:alert(1)"',
+      '```',
+      '',
+      '```javascript',
+      'console.log("not mermaid");',
+      '```'
+    ].join('\n');
+    var mRoot = new MockNode(1, 'DIV');
+    domMarkdown.render(hostileMermaidMd, mRoot);
+    var forbiddenMermaidTags = { SCRIPT: true, SVG: true, STYLE: true, IFRAME: true, OBJECT: true, EMBED: true, IMG: true };
+    var mermaidWrappers = [];
+    var nonMermaidWrappers = [];
+    (function walkMermaid(n) {
+      assert(!forbiddenMermaidTags[n.tagName], 'Forbidden tag emitted by markdown.js: ' + n.tagName);
+      if (n.className && n.className.indexOf('md-code-wrapper') !== -1) {
+        if (n.className.indexOf('md-mermaid-block') !== -1) {
+          mermaidWrappers.push(n);
+        } else {
+          nonMermaidWrappers.push(n);
+        }
+      }
+      n.childNodes.forEach(walkMermaid);
+    })(mRoot);
+    assert.strictEqual(mermaidWrappers.length, 1, 'Expected exactly 1 md-mermaid-block wrapper');
+    assert.strictEqual(nonMermaidWrappers.length, 1, 'Non-mermaid code block must not get md-mermaid-block class');
+
+    // Directive stripping & prototype pollution resistance
+    var hostileDirective = '%%{init: {"securityLevel": "loose", "__proto__": {"polluted": true}, "flowchart": {"htmlLabels": true}}}%%\ngraph TD\nA-->B';
+    var strippedSrc = mermaidViewer.sanitizeMermaidSource(hostileDirective);
+    assert(strippedSrc.indexOf('%%{') === -1, 'Directive block must be stripped');
+    assert(strippedSrc.indexOf('securityLevel') === -1, 'Directive contents must be stripped');
+    assert(strippedSrc.indexOf('graph TD') !== -1, 'Diagram body must remain intact');
+    assert.strictEqual(({}).polluted, undefined, 'Object.prototype must not be polluted');
+
+    // Guardrail bounds
+    assert.strictEqual(mermaidViewer.checkGuardrails('graph TD\nA-->B', 0).allowed, true);
+    assert.strictEqual(mermaidViewer.checkGuardrails('graph TD\nA-->B', 10).allowed, false, '11th diagram must hit MAX_DIAGRAMS');
+    assert.strictEqual(mermaidViewer.checkGuardrails('A'.repeat(16001), 0).allowed, false, '>16000 chars must be rejected');
+    assert.strictEqual(mermaidViewer.checkGuardrails(new Array(305).join('A-->B\n'), 0).allowed, false, '>300 lines must be rejected');
+
+    // CSS sanitizer
+    var hostileCss = '@import url("https://evil.example/x.css"); .a{fill:url(https://evil.example/b.png);marker-end:url(#arrow);width:expression(alert(1));}';
+    var safeCss = mermaidViewer.sanitizeCssText(hostileCss);
+    assert(safeCss.indexOf('@import') === -1, '@import must be stripped');
+    assert(safeCss.indexOf('evil.example') === -1, 'External url() must be stripped');
+    assert(safeCss.indexOf('expression(') === -1, 'expression() must be stripped');
+    assert(safeCss.indexOf('url(#arrow)') !== -1, 'Internal #arrow marker ref must be preserved');
+
+    // SVG element allowlist sanitizer (mock SVG DOM tree)
+    function MockSvgNode(tag, attrs) {
+      this.nodeType = 1;
+      this.tagName = tag;
+      this.localName = tag;
+      this.attributes = [];
+      this._attrMap = {};
+      this.childNodes = [];
+      this.textContent = '';
+      var self = this;
+      if (attrs) {
+        Object.keys(attrs).forEach(function(k) {
+          self.setAttribute(k, attrs[k]);
+        });
+      }
+    }
+    MockSvgNode.prototype.setAttribute = function(k, v) {
+      this._attrMap[k] = String(v);
+      this._syncAttrs();
+    };
+    MockSvgNode.prototype.removeAttribute = function(k) {
+      delete this._attrMap[k];
+      this._syncAttrs();
+    };
+    MockSvgNode.prototype._syncAttrs = function() {
+      var self = this;
+      this.attributes = Object.keys(this._attrMap).map(function(k) {
+        return { name: k, value: self._attrMap[k] };
+      });
+    };
+    MockSvgNode.prototype.appendChild = function(c) { this.childNodes.push(c); return c; };
+    MockSvgNode.prototype.removeChild = function(c) {
+      var idx = this.childNodes.indexOf(c);
+      if (idx !== -1) this.childNodes.splice(idx, 1);
+    };
+
+    var svgRoot = new MockSvgNode('svg', { viewBox: '0 0 100 100', onload: 'alert(1)' });
+    svgRoot.appendChild(new MockSvgNode('script', {}));
+    svgRoot.appendChild(new MockSvgNode('foreignObject', {}));
+    svgRoot.appendChild(new MockSvgNode('a', { href: 'javascript:alert(1)' }));
+    svgRoot.appendChild(new MockSvgNode('image', { href: 'https://evil.example/x.png' }));
+    svgRoot.appendChild(new MockSvgNode('use', { 'xlink:href': 'https://evil.example/x.svg#a' }));
+    svgRoot.appendChild(new MockSvgNode('animate', { onbegin: 'alert(1)' }));
+    var safeStyleNode = new MockSvgNode('style', {});
+    safeStyleNode.textContent = '@import "https://evil.example/a.css"; #mmd .node{fill:#111;}';
+    svgRoot.appendChild(safeStyleNode);
+    var safePath = new MockSvgNode('path', { d: 'M0 0 L10 10', onclick: 'alert(2)', 'xlink:href': 'javascript:alert(3)', style: 'fill:url(https://evil.example/p)' });
+    svgRoot.appendChild(safePath);
+
+    assert.strictEqual(mermaidViewer.sanitizeSvgElement(svgRoot), true);
+    assert.strictEqual(svgRoot._attrMap.onload, undefined, 'onload must be stripped from <svg>');
+    var remainingTags = svgRoot.childNodes.map(function(c) { return c.tagName; });
+    assert.deepStrictEqual(remainingTags, ['style', 'path'], 'Only allowlisted <style> and <path> should survive');
+    assert.strictEqual(safePath._attrMap.onclick, undefined, 'onclick must be stripped');
+    assert.strictEqual(safePath._attrMap['xlink:href'], undefined, 'javascript: xlink:href must be stripped');
+    assert(safePath._attrMap.style.indexOf('evil.example') === -1, 'External url() in style attr must be stripped');
+    assert(safeStyleNode.textContent.indexOf('@import') === -1, '@import in <style> must be stripped');
+    assert(safeStyleNode.textContent.indexOf('#111') !== -1, 'Safe CSS rule must survive');
+
+    console.log('All Markdown, security, base_url, tar_gz, llms_skill, key_generator, image_generator, frontend, and Mermaid tests PASSED!');
   });
 }).catch(function(err) {
   console.error(err);

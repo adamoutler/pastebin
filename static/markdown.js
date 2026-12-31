@@ -898,7 +898,8 @@
           codeLines.push(lines[i]);
           i++;
         }
-        var codeWrapper = createSafeElement('div', 'md-code-wrapper');
+        var isMermaidFence = /^mermaid$/i.test(langInfo);
+        var codeWrapper = createSafeElement('div', isMermaidFence ? 'md-code-wrapper md-mermaid-block' : 'md-code-wrapper');
         if (langInfo) {
           var langBadge = createSafeElement('div', 'md-code-lang');
           langBadge.textContent = langInfo;
