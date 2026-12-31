@@ -335,6 +335,7 @@ app.use(connectRoute(function(router) {
 
   // get raw documents
   router.get('/raw/:id', function(request, response) {
+    response.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     return documentHandler.handleRawGet(request.params.id, response, hasStaticDoc(request.params.id));
   });
   // add documents
@@ -343,9 +344,102 @@ app.use(connectRoute(function(router) {
   });
   // get documents
   router.get('/documents/:id', function(request, response) {
+    response.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     var skipExpire = hasStaticDoc(request.params.id);
     var isPreview = parsePreviewFlag(request.url);
     return documentHandler.handleGet(request.params.id, response, skipExpire, isPreview);
+  });
+  // Hardened oEmbed 1.0 JSON endpoint (declared title + preview thumbnail only; never exposes body)
+  router.get('/oembed.json', function(request, response) {
+    var resolved = baseUrlUtil.resolveBaseUrl(request, {
+      defaultProto: 'https',
+      port: config.port
+    });
+    var resolvedBase = resolved.baseUrl;
+    var parsedReq;
+    try {
+      parsedReq = new URL(request.url || '/oembed.json', resolvedBase);
+    } catch (e) {
+      response.writeHead(400, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive'
+      });
+      if (!request.isHead) response.write(JSON.stringify({ error: 'Invalid request URL' }));
+      response.end();
+      return;
+    }
+    var targetUrlStr = parsedReq.searchParams.get('url') || '';
+    var targetParsed;
+    var expectedHost = '';
+    try {
+      targetParsed = new URL(targetUrlStr);
+      expectedHost = new URL(resolvedBase).host.toLowerCase();
+    } catch (e) {
+      response.writeHead(400, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive'
+      });
+      if (!request.isHead) response.write(JSON.stringify({ error: 'Missing or invalid url parameter' }));
+      response.end();
+      return;
+    }
+    if ((targetParsed.protocol !== 'http:' && targetParsed.protocol !== 'https:') ||
+        targetParsed.host.toLowerCase() !== expectedHost) {
+      response.writeHead(400, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive'
+      });
+      if (!request.isHead) response.write(JSON.stringify({ error: 'URL host does not match this service' }));
+      response.end();
+      return;
+    }
+    var keyMatch = /^\/([A-Za-z0-9_-]{1,64})$/.exec(targetParsed.pathname || '');
+    if (!keyMatch || !DocumentHandler.KEY_RE.test(keyMatch[1])) {
+      response.writeHead(404, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive'
+      });
+      if (!request.isHead) response.write(JSON.stringify({ error: 'Paste not found' }));
+      response.end();
+      return;
+    }
+    var key = keyMatch[1];
+    preferredStore.get(key, function(data) {
+      if (!data || typeof data !== 'string') {
+        response.writeHead(404, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex, nofollow, noarchive'
+        });
+        if (!request.isHead) response.write(JSON.stringify({ error: 'Paste not found' }));
+        response.end();
+        return;
+      }
+      var meta = extractPasteMetadata(key, data);
+      var safeKey = encodeURIComponent(key);
+      var payload = JSON.stringify({
+        version: '1.0',
+        type: 'link',
+        title: meta.fullTitle,
+        provider_name: 'HackedYour.info',
+        provider_url: resolvedBase + '/',
+        thumbnail_url: resolvedBase + '/images/' + safeKey + '.png',
+        thumbnail_width: 780,
+        thumbnail_height: 600
+      });
+      response.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store, max-age=0',
+        'Vary': 'Host, X-Forwarded-Proto',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive'
+      });
+      if (!request.isHead) response.write(payload);
+      response.end();
+    });
   });
 }));
 
@@ -427,6 +521,129 @@ app.use(serveStatic(staticDir, {
   index: false
 }));
 
+// Extract clean declared metadata (title, Markdown-stripped description, format, size) for social unfurls & oEmbed
+var formatByteSize = function(byteLen) {
+  if (byteLen >= 1024 * 1024) {
+    return (byteLen / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+  if (byteLen >= 1024) {
+    return (byteLen / 1024).toFixed(1) + ' KB';
+  }
+  return byteLen + ' B';
+};
+
+var stripMarkdownForExcerpt = function(raw) {
+  var lines = String(raw || '').split(/\r?\n/);
+  var kept = [];
+  var inFence = false;
+  for (var i = 0; i < lines.length && kept.length < 12; i++) {
+    var line = lines[i].replace(/^\s+|\s+$/g, '');
+    if (!line) continue;
+    if (/^(`{3,}|~{3,})/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    // Skip horizontal rules and GFM table alignment rows
+    if (/^([-*_]\s*){3,}$/.test(line)) continue;
+    if (/^\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(line)) continue;
+    // Clean heading markers, blockquotes, list bullets, table pipes, inline markdown
+    line = line
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^>\s?/, '')
+      .replace(/^[-*+]\s+(\[[ xX]\]\s+)?/, '')
+      .replace(/\|/g, ' ')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/[`*_~]/g, '')
+      .replace(/<[^>]*>?/gm, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (line) kept.push(line);
+  }
+  return kept.join(' ').replace(/\s+/g, ' ').trim();
+};
+
+var extractPasteMetadata = function(key, data) {
+  var description = 'You can modify and share this. Just press CTRL-D';
+  var title = 'HackedYour.info';
+  var formatLabel = 'Plain Text';
+  var sizeLabel = '0 lines';
+
+  if (data && typeof data === 'string') {
+    var byteLen = Buffer.byteLength(data, 'utf8');
+    var lineCount = data.split(/\r?\n/).length;
+    sizeLabel = lineCount.toLocaleString('en-US') + (lineCount === 1 ? ' line' : ' lines') + ' · ' + formatByteSize(byteLen);
+
+    var sampleSlice = data.length > 32768 ? data.substring(0, 32768) : data;
+    var isMd = !!markdown.detect(sampleSlice).isMarkdown;
+    formatLabel = isMd ? 'Markdown' : 'Plain Text';
+
+    var fm = markdown.parseFrontMatter(sampleSlice);
+    var bodyForMeta = fm.hasFrontMatter ? fm.body : sampleSlice;
+
+    var fmTitle = (fm.hasFrontMatter && Object.prototype.hasOwnProperty.call(fm.meta, 'title') && typeof fm.meta.title === 'string')
+      ? fm.meta.title.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/<[^>]*>?/gm, '').trim()
+      : '';
+
+    if (fmTitle) {
+      title = fmTitle;
+      if (title.length > 70) {
+        title = title.substring(0, 67).trim() + '...';
+      }
+    } else {
+      var lines = bodyForMeta.split(/\r?\n/);
+      var inFence = false;
+      for (var li = 0; li < lines.length; li++) {
+        var rawLine = lines[li].replace(/^\s+|\s+$/g, '');
+        if (!rawLine) continue;
+        if (/^(`{3,}|~{3,})/.test(rawLine)) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence) continue;
+        var headingMatch = rawLine.match(/^#{1,6}\s+(.+)$/);
+        if (headingMatch) {
+          title = headingMatch[1].replace(/<[^>]*>?/gm, '').replace(/[`*_~]/g, '').trim();
+          if (title.length > 70) {
+            title = title.substring(0, 67).trim() + '...';
+          }
+          break;
+        }
+      }
+    }
+
+    var fmDesc = '';
+    if (fm.hasFrontMatter) {
+      var descKeys = ['description', 'summary', 'excerpt'];
+      for (var dk = 0; dk < descKeys.length; dk++) {
+        var kName = descKeys[dk];
+        if (Object.prototype.hasOwnProperty.call(fm.meta, kName) && typeof fm.meta[kName] === 'string' && fm.meta[kName].trim()) {
+          fmDesc = fm.meta[kName].replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/<[^>]*>?/gm, '').trim();
+          break;
+        }
+      }
+    }
+
+    var text = fmDesc
+      ? fmDesc.replace(/(\r\n|\n|\r)/gm, ' ').replace(/\s+/g, ' ').trim()
+      : (isMd ? stripMarkdownForExcerpt(bodyForMeta) : bodyForMeta.replace(/<[^>]*>?/gm, '').replace(/(\r\n|\n|\r)/gm, ' ').replace(/\s+/g, ' ').trim());
+    if (text.length > 200) {
+      description = text.substring(0, 197).trim() + '...';
+    } else if (text) {
+      description = text;
+    }
+  }
+
+  var fullTitle = title !== 'HackedYour.info' ? title + ' - HackedYour.info' : 'HackedYour.info - ' + key;
+  return {
+    fullTitle: fullTitle,
+    description: description,
+    formatLabel: formatLabel,
+    sizeLabel: sizeLabel
+  };
+};
+
 // Catch-all route for paste keys with dynamic Open Graph / Twitter metadata
 app.use(connectRoute(function(router) {
   var sendRootTemplate = function(request, response, resolvedBase) {
@@ -436,7 +653,10 @@ app.use(connectRoute(function(router) {
       .replace(/content="\{\{TITLE\}\}"/g, function() { return 'content="HackedYour.info"'; })
       .replace(/content="\{\{URL\}\}"/g, function() { return 'content="' + defaultUrl + '"'; })
       .replace(/href="\{\{URL\}\}"/g, function() { return 'href="' + defaultUrl + '"'; })
-      .replace(/content="codeicon\.png"/g, function() { return 'content="' + defaultImageUrl + '"'; });
+      .replace(/href="codeicon\.png"/g, function() { return 'href="' + defaultImageUrl + '"'; })
+      .replace(/content="codeicon\.png"/g, function() { return 'content="' + defaultImageUrl + '"'; })
+      .replace(/^\s*<link rel="alternate" type="application\/json\+oembed"[^\n]*\n/gm, '')
+      .replace(/^\s*<meta name="twitter:(?:label|data)[12]"[^\n]*\n/gm, '');
 
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
@@ -460,71 +680,18 @@ app.use(connectRoute(function(router) {
     if (key && key !== 'favicon.ico' && key !== 'index.html' && DocumentHandler.KEY_RE.test(key)) {
       preferredStore.get(key, function(data) {
         var html = indexHtmlTemplate;
-        var description = 'You can modify and share this. Just press CTRL-D';
-        var title = 'HackedYour.info';
-
-        if (data && typeof data === 'string') {
-          var sampleSlice = data.length > 32768 ? data.substring(0, 32768) : data;
-          var fm = markdown.parseFrontMatter(sampleSlice);
-          var bodyForMeta = fm.hasFrontMatter ? fm.body : sampleSlice;
-
-          var fmTitle = (fm.hasFrontMatter && Object.prototype.hasOwnProperty.call(fm.meta, 'title') && typeof fm.meta.title === 'string')
-            ? fm.meta.title.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/<[^>]*>?/gm, '').trim()
-            : '';
-
-          if (fmTitle) {
-            title = fmTitle;
-            if (title.length > 70) {
-              title = title.substring(0, 67).trim() + '...';
-            }
-          } else {
-            var lines = bodyForMeta.split(/\r?\n/);
-            var inFence = false;
-            for (var li = 0; li < lines.length; li++) {
-              var rawLine = lines[li].replace(/^\s+|\s+$/g, '');
-              if (!rawLine) continue;
-              if (/^(`{3,}|~{3,})/.test(rawLine)) {
-                inFence = !inFence;
-                continue;
-              }
-              if (inFence) continue;
-              var headingMatch = rawLine.match(/^#{1,6}\s+(.+)$/);
-              if (headingMatch) {
-                title = headingMatch[1].replace(/<[^>]*>?/gm, '').replace(/[`*_~]/g, '').trim();
-                if (title.length > 70) {
-                  title = title.substring(0, 67).trim() + '...';
-                }
-                break;
-              }
-            }
-          }
-
-          var fmDesc = '';
-          if (fm.hasFrontMatter) {
-            var descKeys = ['description', 'summary', 'excerpt'];
-            for (var dk = 0; dk < descKeys.length; dk++) {
-              var kName = descKeys[dk];
-              if (Object.prototype.hasOwnProperty.call(fm.meta, kName) && typeof fm.meta[kName] === 'string' && fm.meta[kName].trim()) {
-                fmDesc = fm.meta[kName].replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/<[^>]*>?/gm, '').trim();
-                break;
-              }
-            }
-          }
-
-          var rawDescSource = fmDesc || bodyForMeta;
-          var text = rawDescSource.replace(/<[^>]*>?/gm, '').replace(/(\r\n|\n|\r)/gm, ' ').replace(/\s+/g, ' ').trim();
-          if (text.length > 200) {
-            description = text.substring(0, 197).trim() + '...';
-          } else if (text) {
-            description = text;
-          }
-        }
+        var meta = extractPasteMetadata(key, data);
 
         var safeKey = encodeURIComponent(key);
         var absoluteImageUrl = escapeHtmlAttr(resolvedBase + '/images/' + safeKey + '.png');
-        var absolutePageUrl = escapeHtmlAttr(resolvedBase + '/' + safeKey);
-        var safeDescription = escapeHtmlAttr(description);
-        var safeTitle = escapeHtmlAttr(title !== 'HackedYour.info' ? title + ' - HackedYour.info' : 'HackedYour.info - ' + key);
+        var absoluteIconUrl = escapeHtmlAttr(resolvedBase + '/codeicon.png');
+        var rawPageUrl = resolvedBase + '/' + safeKey;
+        var absolutePageUrl = escapeHtmlAttr(rawPageUrl);
+        var oembedUrl = escapeHtmlAttr(resolvedBase + '/oembed.json?url=' + encodeURIComponent(rawPageUrl));
+        var safeDescription = escapeHtmlAttr(meta.description);
+        var safeTitle = escapeHtmlAttr(meta.fullTitle);
+        var safeFormat = escapeHtmlAttr(meta.formatLabel);
+        var safeSize = escapeHtmlAttr(meta.sizeLabel);
 
         html = html.replace(/<title itemprop="name">[^<]*<\/title>/, function() {
           return '<title itemprop="name">' + safeTitle + '</title>';
@@ -532,10 +699,19 @@ app.use(connectRoute(function(router) {
         html = html.replace(/content="\{\{TITLE\}\}"/g, function() {
           return 'content="' + safeTitle + '"';
         });
+        html = html.replace(/title="\{\{TITLE\}\}"/g, function() {
+          return 'title="' + safeTitle + '"';
+        });
         html = html.replace(/content="\{\{URL\}\}"/g, function() {
           return 'content="' + absolutePageUrl + '"';
         }).replace(/href="\{\{URL\}\}"/g, function() {
           return 'href="' + absolutePageUrl + '"';
+        });
+        html = html.replace(/href="\{\{OEMBED_URL\}\}"/g, function() {
+          return 'href="' + oembedUrl + '"';
+        });
+        html = html.replace(/href="codeicon\.png"/g, function() {
+          return 'href="' + absoluteIconUrl + '"';
         });
         html = html.replace(/content="codeicon\.png"/g, function() {
           return 'content="' + absoluteImageUrl + '"';
@@ -543,11 +719,18 @@ app.use(connectRoute(function(router) {
         html = html.replace(/content="You can modify and share this\. Just press CTRL-D"/g, function() {
           return 'content="' + safeDescription + '"';
         });
+        html = html.replace(/content="\{\{FORMAT\}\}"/g, function() {
+          return 'content="' + safeFormat + '"';
+        });
+        html = html.replace(/content="\{\{SIZE\}\}"/g, function() {
+          return 'content="' + safeSize + '"';
+        });
 
         response.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store, max-age=0',
-          'Vary': 'Host, X-Forwarded-Proto'
+          'Vary': 'Host, X-Forwarded-Proto',
+          'X-Robots-Tag': 'noindex, nofollow, noarchive'
         });
         if (!request.isHead) {
           response.write(html);

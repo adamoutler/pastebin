@@ -1,3 +1,20 @@
+# Allow link-unfurl bots to read declared <head> metadata, preview images, and /oembed.json only.
+# Raw paste endpoints (/raw/, /documents/) remain disallowed for all bots.
+User-agent: Slackbot
+User-agent: Slackbot-LinkExpanding
+User-agent: Twitterbot
+User-agent: LinkedInBot
+User-agent: facebookexternalhit
+User-agent: TelegramBot
+User-agent: Discordbot
+User-agent: WhatsApp
+Disallow: /raw/
+Disallow: /documents/
+Allow: /
+Allow: /images/
+Allow: /oembed.json
+
+# Block search engine indexing of paste URLs while keeping agent docs & skills discoverable.
 User-agent: *
 Disallow: /*
 Allow: /?okparam=

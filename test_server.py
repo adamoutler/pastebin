@@ -426,6 +426,74 @@ def test_vendor_mermaid_route_and_hardening():
     assert "/vendor/mermaid.min.js" not in r_idx.text
 
 
+def test_social_unfurl_oembed_slack_meta_and_robots():
+    md_payload = (
+        "# Audit Summary\n\n"
+        "| Severity | Count |\n"
+        "| :--- | :---: |\n"
+        "| Critical | 6 |\n\n"
+        "See [details](https://example.com) for **important** findings.\n"
+    )
+    r_post = requests.post(f"{BASE_URL}/documents", data=md_payload.encode("utf-8"))
+    assert r_post.status_code == 200
+    key = r_post.json()["key"]
+
+    # Paste HTML exposes declared Slack labels, clean Markdown-stripped description, oEmbed link, and noindex
+    r_page = requests.get(f"{BASE_URL}/{key}")
+    assert r_page.status_code == 200
+    assert "noindex, nofollow, noarchive" in r_page.headers.get("X-Robots-Tag", "")
+    html = r_page.text
+    assert '<meta name="robots" content="noindex, nofollow, noarchive">' in html
+    assert '<meta name="twitter:label1" content="Format">' in html
+    assert '<meta name="twitter:data1" content="Markdown">' in html
+    assert '<meta name="twitter:label2" content="Size">' in html
+    assert 'lines · ' in html
+    assert 'type="application/json+oembed"' in html
+    assert f'/oembed.json?url=' in html
+    # Raw Markdown table pipes / heading hashes stripped from og:description
+    assert 'content="Audit Summary Severity Count Critical 6 See details for important findings."' in html
+    assert 'rel="apple-touch-icon"' in html
+
+    # Root page strips paste-specific oEmbed & Slack label tags
+    r_root = requests.get(f"{BASE_URL}/")
+    assert r_root.status_code == 200
+    assert 'application/json+oembed' not in r_root.text
+    assert 'twitter:label1' not in r_root.text
+
+    # /raw/:id and /documents/:id carry X-Robots-Tag: noindex, nofollow, noarchive
+    assert "noindex" in requests.get(f"{BASE_URL}/raw/{key}").headers.get("X-Robots-Tag", "")
+    assert "noindex" in requests.get(f"{BASE_URL}/documents/{key}").headers.get("X-Robots-Tag", "")
+
+    # Hardened /oembed.json returns declared title & thumbnail only (zero body text)
+    page_url = f"{BASE_URL}/{key}"
+    r_oe = requests.get(f"{BASE_URL}/oembed.json", params={"url": page_url})
+    assert r_oe.status_code == 200
+    assert "noindex" in r_oe.headers.get("X-Robots-Tag", "")
+    oe = r_oe.json()
+    assert oe["version"] == "1.0"
+    assert oe["type"] == "link"
+    assert oe["title"] == "Audit Summary - HackedYour.info"
+    assert oe["thumbnail_url"] == f"https://localhost:{PORT}/images/{key}.png"
+    assert oe["thumbnail_width"] == 780
+    assert oe["thumbnail_height"] == 600
+    assert "Critical" not in r_oe.text  # body never leaked in oEmbed
+
+    # Host mismatch & missing paste rejected cleanly
+    assert requests.get(f"{BASE_URL}/oembed.json", params={"url": f"https://evil.example/{key}"}).status_code == 400
+    assert requests.get(f"{BASE_URL}/oembed.json", params={"url": f"{BASE_URL}/nonexistentKey999"}).status_code == 404
+    assert requests.get(f"{BASE_URL}/oembed.json").status_code == 400
+
+    # robots.txt allows unfurl bots on declared metadata endpoints while disallowing /raw/ and /documents/
+    r_rob = requests.get(f"{BASE_URL}/robots.txt")
+    assert r_rob.status_code == 200
+    assert "User-agent: Slackbot-LinkExpanding" in r_rob.text
+    assert "User-agent: Twitterbot" in r_rob.text
+    assert "Disallow: /raw/" in r_rob.text
+    assert "Disallow: /documents/" in r_rob.text
+    assert "Allow: /oembed.json" in r_rob.text
+    assert "User-agent: *\nDisallow: /*" in r_rob.text
+
+
 def test_static_about_document():
     r = requests.get(f"{BASE_URL}/raw/about")
     assert r.status_code == 200
