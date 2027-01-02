@@ -18,16 +18,16 @@
   },
   "main": "server.js",
   "dependencies": {
-    "clean-css": "^5.3.3",
-    "connect": "^3.7.0",
-    "connect-route": "^0.1.5",
-    "serve-static": "^2.2.1",
-    "uglify-js": "^3.19.3",
-    "winston": "^3.19.0"
+    "clean-css": "5.3.3",
+    "connect": "3.7.0",
+    "connect-route": "0.1.5",
+    "serve-static": "2.2.1",
+    "uglify-js": "3.19.3",
+    "winston": "3.19.0"
   },
   "engines": {
     "node": ">=22.0.0",
-    "npm": ">=10.0.0"
+    "npm": ">=9.0.0"
   },
   "bin": {
     "haste-server": "./server.js"

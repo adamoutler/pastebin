@@ -532,6 +532,16 @@ var formatByteSize = function(byteLen) {
   return byteLen + ' B';
 };
 
+var stripHtmlTagsPlain = function(raw) {
+  var cur = String(raw || '');
+  var prev;
+  do {
+    prev = cur;
+    cur = cur.replace(/<[^>]*>?/g, '');
+  } while (cur !== prev);
+  return cur.replace(/[<>]/g, '');
+};
+
 var stripMarkdownForExcerpt = function(raw) {
   var lines = String(raw || '').split(/\r?\n/);
   var kept = [];
@@ -548,15 +558,16 @@ var stripMarkdownForExcerpt = function(raw) {
     if (/^([-*_]\s*){3,}$/.test(line)) continue;
     if (/^\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(line)) continue;
     // Clean heading markers, blockquotes, list bullets, table pipes, inline markdown
-    line = line
-      .replace(/^#{1,6}\s+/, '')
-      .replace(/^>\s?/, '')
-      .replace(/^[-*+]\s+(\[[ xX]\]\s+)?/, '')
-      .replace(/\|/g, ' ')
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-      .replace(/[`*_~]/g, '')
-      .replace(/<[^>]*>?/gm, '')
+    line = stripHtmlTagsPlain(
+      line
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/^>\s?/, '')
+        .replace(/^[-*+]\s+(\[[ xX]\]\s+)?/, '')
+        .replace(/\|/g, ' ')
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/[`*_~]/g, '')
+    )
       .replace(/\s+/g, ' ')
       .trim();
     if (line) kept.push(line);
@@ -583,7 +594,7 @@ var extractPasteMetadata = function(key, data) {
     var bodyForMeta = fm.hasFrontMatter ? fm.body : sampleSlice;
 
     var fmTitle = (fm.hasFrontMatter && Object.prototype.hasOwnProperty.call(fm.meta, 'title') && typeof fm.meta.title === 'string')
-      ? fm.meta.title.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/<[^>]*>?/gm, '').trim()
+      ? stripHtmlTagsPlain(fm.meta.title.replace(/[\u0000-\u001f\u007f]+/g, ' ')).trim()
       : '';
 
     if (fmTitle) {
@@ -604,7 +615,7 @@ var extractPasteMetadata = function(key, data) {
         if (inFence) continue;
         var headingMatch = rawLine.match(/^#{1,6}\s+(.+)$/);
         if (headingMatch) {
-          title = headingMatch[1].replace(/<[^>]*>?/gm, '').replace(/[`*_~]/g, '').trim();
+          title = stripHtmlTagsPlain(headingMatch[1]).replace(/[`*_~]/g, '').trim();
           if (title.length > 70) {
             title = title.substring(0, 67).trim() + '...';
           }
@@ -619,7 +630,7 @@ var extractPasteMetadata = function(key, data) {
       for (var dk = 0; dk < descKeys.length; dk++) {
         var kName = descKeys[dk];
         if (Object.prototype.hasOwnProperty.call(fm.meta, kName) && typeof fm.meta[kName] === 'string' && fm.meta[kName].trim()) {
-          fmDesc = fm.meta[kName].replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/<[^>]*>?/gm, '').trim();
+          fmDesc = stripHtmlTagsPlain(fm.meta[kName].replace(/[\u0000-\u001f\u007f]+/g, ' ')).trim();
           break;
         }
       }
@@ -627,7 +638,7 @@ var extractPasteMetadata = function(key, data) {
 
     var text = fmDesc
       ? fmDesc.replace(/(\r\n|\n|\r)/gm, ' ').replace(/\s+/g, ' ').trim()
-      : (isMd ? stripMarkdownForExcerpt(bodyForMeta) : bodyForMeta.replace(/<[^>]*>?/gm, '').replace(/(\r\n|\n|\r)/gm, ' ').replace(/\s+/g, ' ').trim());
+      : (isMd ? stripMarkdownForExcerpt(bodyForMeta) : stripHtmlTagsPlain(bodyForMeta).replace(/(\r\n|\n|\r)/gm, ' ').replace(/\s+/g, ' ').trim());
     if (text.length > 200) {
       description = text.substring(0, 197).trim() + '...';
     } else if (text) {

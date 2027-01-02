@@ -15,10 +15,10 @@ Originally derived from [haste-server](https://github.com/seejohnrun/haste-serve
   - Top-right `RAW` button in Markdown reading mode provides one-click access to `/raw/:id`.
   - Toggle between rendered Markdown and plain text with the `MD` toolbar button or `Ctrl + Shift + M`, or preview while writing with the `Write`/`Preview` toggle.
 - **Zero-CDN Vanilla ES5 Frontend & Strict CSP:**
-  - External jQuery CDN dependencies have been removed. The client runs in pure ES5 vanilla JavaScript using `XMLHttpRequest` (compatible with both modern browsers and headless Qt5WebKit capture).
+  - External jQuery CDN dependencies have been removed. The client runs in pure ES5 vanilla JavaScript using `XMLHttpRequest` (compatible with both modern browsers and headless `--jitless` Chromium capture).
   - Served with `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none';`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `X-Frame-Options: DENY`.
 - **Hardened `780x600` Social Preview Pipeline:**
-  - Generates Open Graph preview PNGs (`/images/:id.png`) through a serialized, bounded in-process queue (`lib/image_generator.js`) with zero shell invocation (`spawn` with `shell: false`), `xvfb-run -a`, `tini` PID 1 zombie reaping, and ImageMagick resource limits.
+  - Generates Open Graph preview PNGs (`/images/:id.png`) through a serialized, bounded in-process queue (`lib/image_generator.js`) with zero shell invocation (`spawn` with `shell: false`), jitless loopback-locked headless Chromium dropped to `nobody`, `tini` PID 1 zombie reaping, and ImageMagick resource limits.
   - Uses a dedicated `?preview=1` mode that caps server payloads to 80 lines / 8,192 characters and locks the viewport to avoid oversized captures that exceed ImageMagick height policies.
   - Stages images on the same filesystem inside `static/images/.tmp/` with PNG magic-header validation and atomic `rename(2)` commits.
   - Automatically detects and regenerates missing or oversized/corrupt (`> 1.5 MiB`) legacy preview PNGs, and serves fallback `codeicon.png` strictly with `Cache-Control: no-store` so reverse proxies never cache temporary fallbacks.
@@ -150,7 +150,7 @@ docker run --name pastebin \
   -d pastebin
 ```
 
-The container uses `node:22-bookworm-slim` (mitigating CVE-2026-111497), `tini` as PID 1 to reap child processes, a hardened `/etc/ImageMagick-6/policy.xml`, and `npm ci --omit=dev`. Existing MD5-hashed paste volumes remain directly compatible.
+The container uses digest-pinned `node:26-bookworm-slim` (mitigating CVE-2026-111497 and upgrading off soon-EOL Node 22), `tini` as PID 1 to reap child processes, a hardened ImageMagick `policy.xml`, and `npm ci --omit=dev --ignore-scripts`. Existing MD5-hashed paste volumes remain directly compatible.
 
 ### Bare Metal
 ```bash
@@ -161,7 +161,7 @@ npm test
 npm start
 ```
 
-Requires Node.js `>=22.0.0`. Preview image generation additionally requires `xvfb`, `cutycapt`, and `imagemagick` (`convert`). Set `DISABLE_IMAGE_GEN=1` to run without Xvfb.
+Requires Node.js `>=22.0.0` (Node.js 26 LTS recommended). Preview image generation additionally requires `chromium` and `imagemagick` (`convert`). Set `DISABLE_IMAGE_GEN=1` to run without headless preview rendering.
 
 ## Configuration
 
@@ -185,7 +185,7 @@ Requires Node.js `>=22.0.0`. Preview image generation additionally requires `xvf
 | `IMAGES_DIR` | Overrides the preview image output directory | `./static/images` |
 | `PUBLIC_BASE_URL` | Optional fixed origin for `/llms.txt` and skill endpoints (strictly validated) | unset |
 | `TRUST_X_FORWARDED_HOST` | Set to `true` only behind a proxy that overwrites `X-Forwarded-Host` | `false` |
-| `DISABLE_IMAGE_GEN` | Set to `1` or `true` to disable `xvfb-run`/`cutycapt`/`convert` rendering | unset |
+| `DISABLE_IMAGE_GEN` | Set to `1` or `true` to disable headless Chromium/`convert` preview rendering | unset |
 
 ## Security Architecture
 
@@ -201,13 +201,13 @@ npm test
 pytest -v test_server.py
 ```
 
-`npm test` runs static/unit security assertions covering Markdown parsing, front matter XSS/ReDoS resistance, UglifyJS v3 / CleanCSS v5 minification, `base_url.js`, `tar_gz.js`, `llms_skill.js`, `key_generator.js`, `image_generator.js`, and CSP/frontend hygiene. `pytest -v test_server.py` runs end-to-end HTTP integration tests against a live local server (with `DISABLE_IMAGE_GEN=1`). GitHub Actions also executes a full Docker smoke test validating `tini`, `780x600` preview generation on a 100 KB Markdown paste, and zero zombie Xvfb processes.
+`npm test` runs static/unit security assertions covering Markdown parsing, front matter XSS/ReDoS resistance, UglifyJS v3 / CleanCSS v5 minification, `base_url.js`, `tar_gz.js`, `llms_skill.js`, `key_generator.js`, `image_generator.js`, Dependabot/CI supply-chain pinning, and CSP/frontend hygiene. `pytest -v test_server.py` runs end-to-end HTTP integration tests against a live local server (with `DISABLE_IMAGE_GEN=1`). GitHub Actions also executes a full Docker smoke test validating `tini`, `780x600` preview generation (including Mermaid diagrams and a 100 KB Markdown paste), and zero zombie browser processes.
 
 ## History & Attribution
 
 - Maintainer & Major Architecture Divergence: [Adam Outler](https://github.com/adamoutler)
 - Original upstream lineage: [Hastebin Plus](https://github.com/MarvinMenzerath/HastebinPlus) (Marvin Menzerath) and [haste-server](https://github.com/seejohnrun/haste-server) (John Crepezzi, MIT License)
-- Bundled third-party client library: [highlight.js](https://github.com/isagalaev/highlight.js) (Ivan Sagalaev)
+- Bundled third-party client library: [Mermaid](https://github.com/mermaid-js/mermaid) (`v13.0.0`, self-hosted with SHA-384 SRI and strict SVG DOM allowlist sanitization)
 
 ## License
 

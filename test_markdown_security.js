@@ -421,13 +421,42 @@ var deepQuoteRoot = global.document.createElement('div');
 domMarkdown.render(deepQuote, deepQuoteRoot);
 assert(deepQuoteRoot.textContent.indexOf('deep text') !== -1, 'Deeply nested blockquote must render without stack overflow');
 
-console.log('5. Testing Dockerfile & CI workflow Node2Shell (CVE-2026-111497) mitigation...');
+console.log('5. Testing Dockerfile, Dependabot, & CI supply-chain hardening (Node 26 LTS, SHA-pinned Actions, hash-pinned pip)...');
 var dockerfileSource = fs.readFileSync('./Dockerfile', 'utf8');
-assert(/^FROM\s+node:22-bookworm-slim/m.test(dockerfileSource), 'Dockerfile must use node:22-bookworm-slim to mitigate CVE-2026-111497 (Node2Shell)');
+assert(
+  /^FROM\s+node:(?:2[6-9]|[3-9]\d)(?:\.\d+(?:\.\d+)?)?-bookworm-slim@sha256:[0-9a-f]{64}\b/m.test(dockerfileSource),
+  'Dockerfile must use digest-pinned node:26+-bookworm-slim@sha256:...'
+);
 assert(!/node:20/i.test(dockerfileSource), 'Dockerfile must not use EOL unpatched Node 20');
+assert(/npm\s+ci\s+--omit=dev\s+--ignore-scripts/.test(dockerfileSource), 'Dockerfile must run npm ci --omit=dev --ignore-scripts');
 assert(/ENTRYPOINT\s+\["\/usr\/bin\/tini",\s*"--"\]/.test(dockerfileSource), 'Dockerfile must use tini as PID 1');
+
 var workflowSource = fs.readFileSync('./.github/workflows/build-and-publish.yml', 'utf8');
-assert(/node-version:\s*['"]?22['"]?/i.test(workflowSource), 'CI workflow must use Node 22');
+assert(/node-version:\s*['"]?(?:2[6-9]|[3-9]\d)(?:\.\d+(?:\.\d+)?)?['"]?/i.test(workflowSource), 'CI workflow must use Node 26+ LTS');
+assert(/^[ \t]*pull_request:[ \t]*(?:#.*)?$/m.test(workflowSource), 'CI workflow must trigger on pull_request for Dependabot verification');
+assert(/npm\s+ci\s+--ignore-scripts/.test(workflowSource), 'CI workflow must run npm ci --ignore-scripts');
+assert(/pip\s+install\s+--require-hashes\s+-r\s+requirements-dev\.txt/.test(workflowSource), 'CI workflow must enforce hash-pinned pip install');
+var usesMatches = workflowSource.match(/^\s*-?\s*uses:\s*(\S+)/gm) || [];
+assert(usesMatches.length >= 7, 'Expected uses: entries in CI workflow');
+usesMatches.forEach(function(line) {
+  var ref = line.replace(/^\s*-?\s*uses:\s*/, '').trim().replace(/^['"]|['"]$/g, '');
+  assert(/^[^@\s]+@[0-9a-f]{40}$/.test(ref), 'Every GitHub Action uses: must be pinned to a 40-char commit SHA, got: ' + ref);
+});
+
+var dependabotSource = fs.readFileSync('./.github/dependabot.yml', 'utf8');
+['npm', 'pip', 'docker', 'github-actions'].forEach(function(eco) {
+  assert(
+    new RegExp('package-ecosystem:\\s*["\']?' + eco + '["\']?').test(dependabotSource),
+    'dependabot.yml must track ecosystem: ' + eco
+  );
+});
+assert(fs.existsSync('./SECURITY.md'), 'SECURITY.md must exist');
+assert(fs.existsSync('./.npmrc') && /ignore-scripts=true/.test(fs.readFileSync('./.npmrc', 'utf8')), '.npmrc must enforce ignore-scripts=true');
+assert(fs.existsSync('./requirements-dev.txt') && /--hash=sha256:/.test(fs.readFileSync('./requirements-dev.txt', 'utf8')), 'requirements-dev.txt must contain sha256 hashes');
+assert(
+  !staticEntries.some(function(f) { return /^highlight\./i.test(f); }),
+  'Dead legacy highlight.* files must not remain in static/'
+);
 
 console.log('6. Testing base_url.js strict host/proto validation and fallback invariants...');
 assert.strictEqual(
@@ -573,8 +602,9 @@ assert(sampleSkill.indexOf("--data-binary") !== -1, 'SKILL.md must use --data-bi
 assert(sampleSkill.indexOf("'https://hackedyour.info/documents'") !== -1, 'SKILL.md must single-quote URL');
 assert(fallbackLlms.indexOf("'http://<Domain or IP>:<port>/documents'") !== -1, 'llms.txt fallback missing placeholder');
 
-[sampleSkill, sampleLlms, sampleLlmsFull].forEach(function(doc) {
-  assert(doc.indexOf('\u2014') === -1 && doc.indexOf('\u2013') === -1, 'Generated docs must not contain em/en dashes');
+var securityMdContent = fs.readFileSync('./SECURITY.md', 'utf8');
+[sampleSkill, sampleLlms, sampleLlmsFull, readmeContent, securityMdContent].forEach(function(doc) {
+  assert(doc.indexOf('\u2014') === -1 && doc.indexOf('\u2013') === -1, 'Public/generated docs must not contain em/en dashes');
 });
 
 var tarGzBuf = tarGzUtil.buildSkillTarGz(sampleSkill);
@@ -671,8 +701,14 @@ Promise.all([
     ['/llms.txt', '/llms-full.txt', '/skill.md', '/skill.tar.gz', '/skill.sha256'].forEach(function(p) {
       assert(robotsTxt.indexOf('Allow: ' + p + '\n') !== -1, 'robots.txt must allow ' + p + ' without $ anchor');
     });
-    assert(indexHtml.indexOf('ajax.googleapis.com') === -1, 'index.html must not load external Google CDN');
-    var scriptTagRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+    var assetAttrRe = /<(?:script|link)\b[^>]*\b(?:src|href)="([^"]+)"/gi;
+    var aMatch;
+    while ((aMatch = assetAttrRe.exec(indexHtml)) !== null) {
+      var assetUrl = aMatch[1];
+      if (assetUrl.indexOf('{{') === 0) continue;
+      assert(!/^(?:https?:)?\/\//i.test(assetUrl), 'index.html must not load external CDN asset: ' + assetUrl);
+    }
+    var scriptTagRe = /<script\b([^>]*)>([\s\S]*?)<\/script[\s\S]*?>/gi;
     var sMatch;
     while ((sMatch = scriptTagRe.exec(indexHtml)) !== null) {
       assert(/\bsrc=/i.test(sMatch[1]), 'Every <script> tag in index.html must use src=');
